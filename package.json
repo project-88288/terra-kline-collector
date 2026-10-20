@@ -1,0 +1,32 @@
+{
+  "name": "terra-kline-collector",
+  "version": "1.0.0",
+  "description": "Collects OPZA/LUNA swaps on Terra (phoenix-1), builds 1m candles, stores them in MySQL and re-publishes them in Binance kline format",
+  "main": "dist/index.js",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js",
+    "dev": "tsx src/index.ts",
+    "migrate": "node dist/db/migrate.js",
+    "backfill": "node dist/scripts/backfill.js",
+    "backfill:dev": "tsx src/scripts/backfill.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "decimal.js": "^10.4.3",
+    "dotenv": "^16.4.5",
+    "mysql2": "^3.11.0",
+    "pino": "^9.4.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.16.0",
+    "@types/ws": "^8.5.12",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
