@@ -10,6 +10,16 @@ export interface TxSearchItem {
   tx_result: { code: number; events: AbciEvent[] };
 }
 
+/** The node answered, but with a JSON-RPC error (as opposed to a transport failure). */
+export class RpcError extends Error {}
+
+/** The node does not serve this height (pruned, not yet produced, or <= 0). */
+export class BlockUnavailableError extends Error {
+  constructor(readonly height: number) {
+    super(`block ${height} is not available on this node`);
+  }
+}
+
 /** Tendermint/CometBFT JSON-RPC over HTTP (POST), with endpoint failover. */
 export class RpcClient {
   private readonly http: FailoverHttp;
@@ -28,7 +38,7 @@ export class RpcClient {
       headers: { 'content-type': 'application/json' },
       body,
     });
-    if (res.error) throw new Error(`rpc ${method}: ${res.error.message} ${res.error.data ?? ''}`);
+    if (res.error) throw new RpcError(`rpc ${method}: ${res.error.message} ${res.error.data ?? ''}`);
     return res.result as T;
   }
 
@@ -38,7 +48,8 @@ export class RpcClient {
     return {
       latestHeight: Number(s.latest_block_height),
       latestTimeMs: parseChainTime(s.latest_block_time),
-      earliestHeight: Number(s.earliest_block_height ?? 1),
+      // archive nodes (e.g. polkachu) report earliest_block_height "0", which no block query accepts
+      earliestHeight: Math.max(1, Number(s.earliest_block_height ?? 1) || 1),
     };
   }
 
@@ -50,19 +61,30 @@ export class RpcClient {
     }
   }
 
-  /** Block time in ms. Uses `header` (CometBFT >= 0.37) and falls back to `block`. */
+  /**
+   * Block time in ms. Uses `header` (CometBFT >= 0.37) and falls back to `block`.
+   * Throws BlockUnavailableError when the node does not serve the height; some
+   * pruned nodes answer with a null header instead of an error.
+   */
   async blockTime(height: number): Promise<number> {
     const cached = this.timeCache.get(height);
     if (cached !== undefined) return cached;
-    let time: string;
+    let header: { time: string } | null | undefined;
     try {
-      const r = await this.call<any>('header', { height: String(height) });
-      time = r.header.time;
+      header = (await this.call<any>('header', { height: String(height) }))?.header;
     } catch {
-      const r = await this.call<any>('block', { height: String(height) });
-      time = r.block.header.time;
+      // older nodes have no `header` method
     }
-    const ms = parseChainTime(time);
+    if (!header) {
+      try {
+        header = (await this.call<any>('block', { height: String(height) }))?.block?.header;
+      } catch (err) {
+        if (err instanceof RpcError) throw new BlockUnavailableError(height);
+        throw err;
+      }
+    }
+    if (!header) throw new BlockUnavailableError(height);
+    const ms = parseChainTime(header.time);
     this.rememberBlockTime(height, ms);
     return ms;
   }
@@ -91,6 +113,8 @@ export class RpcClient {
     const st = await this.status();
     let lo = st.earliestHeight;
     let hi = st.latestHeight;
+    // some nodes misreport earliest_block_height (e.g. 0, or below what they actually serve)
+    if (!(await this.hasBlock(lo))) lo = await this.lowestServedHeight(lo, hi);
     if ((await this.blockTime(lo)) >= targetMs) return lo;
     if (st.latestTimeMs < targetMs) return hi + 1;
     while (lo < hi) {
@@ -99,5 +123,25 @@ export class RpcClient {
       else lo = mid + 1;
     }
     return lo;
+  }
+
+  private async hasBlock(height: number): Promise<boolean> {
+    try {
+      await this.blockTime(height);
+      return true;
+    } catch (err) {
+      if (err instanceof BlockUnavailableError) return false;
+      throw err;
+    }
+  }
+
+  /** Lowest height in (lo, hi] the node serves, given it does not serve `lo` but serves `hi`. */
+  private async lowestServedHeight(lo: number, hi: number): Promise<number> {
+    while (hi - lo > 1) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (await this.hasBlock(mid)) hi = mid;
+      else lo = mid;
+    }
+    return hi;
   }
 }

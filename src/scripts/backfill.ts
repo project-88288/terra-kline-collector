@@ -17,7 +17,7 @@ import { runMigrations } from '../db/migrate';
 import { Repo } from '../db/repo';
 import { RpcClient } from '../terra/rpc';
 import { rebuildRange, scanSwaps } from '../collector/history';
-import { MINUTE_MS, floorMinute } from '../util/time';
+import { floorMinute } from '../util/time';
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`);
@@ -64,8 +64,8 @@ async function main(): Promise<void> {
     log.info({ found: swaps.length, inserted, duplicates: swaps.length - inserted }, 'swaps stored');
 
     const rebuildFrom = floorMinute(fromMs!);
-    // stop before the minute the live collector may still be building
-    const rebuildTo = floorMinute(Date.now() - cfg.closeGraceMs) - MINUTE_MS;
+    // exclusive end: stop at the minute the live collector may still be building
+    const rebuildTo = floorMinute(Date.now() - cfg.closeGraceMs);
     if (rebuildTo > rebuildFrom) {
       const last = await rebuildRange(repo, rebuildFrom, rebuildTo);
       log.info(
