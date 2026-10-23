@@ -3,7 +3,9 @@ import type { ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { Decimal, toDb } from '../util/decimal';
 import type { Candle } from '../candles/aggregator';
 import type { AggTrade } from '../candles/aggregator';
+import { INTERVAL_MS, type Interval, floorInterval, intervalOffset } from '../candles/intervals';
 import type { Swap } from '../terra/types';
+import { MINUTE_MS } from '../util/time';
 
 const KLINE_COLS =
   'open_time, close_time, open, high, low, close, volume, quote_volume, trades, taker_buy_base, taker_buy_quote, first_trade_id, last_trade_id, is_final, source';
@@ -145,6 +147,77 @@ export class Repo {
     const [rows] = await this.pool.execute<RowDataPacket[]>(sql, args);
     const out = rows.map(rowToCandle);
     return ascending ? out : out.reverse();
+  }
+
+  /**
+   * Roll stored 1m candles with open time in [fromOpen, toOpen] up into
+   * `interval` candles, ascending. A rolled-up candle is final once its last
+   * minute is stored as final.
+   */
+  async rollup(interval: Interval, fromOpen: number, toOpen: number): Promise<Candle[]> {
+    const size = INTERVAL_MS[interval];
+    const off = intervalOffset(interval);
+    const [rows] = await this.pool.query<RowDataPacket[]>(
+      `SELECT g.bn, g.first_t, g.last_t, g.high, g.low, g.volume, g.quote_volume, g.trades,
+              g.taker_buy_base, g.taker_buy_quote, g.first_trade_id, g.last_trade_id, g.all_final,
+              f.open, l.close, l.source
+         FROM (SELECT (open_time - ?) DIV ? AS bn, MIN(open_time) AS first_t, MAX(open_time) AS last_t,
+                      MAX(high) AS high, MIN(low) AS low, SUM(volume) AS volume, SUM(quote_volume) AS quote_volume,
+                      SUM(trades) AS trades, SUM(taker_buy_base) AS taker_buy_base, SUM(taker_buy_quote) AS taker_buy_quote,
+                      COALESCE(MIN(NULLIF(first_trade_id, -1)), -1) AS first_trade_id, MAX(last_trade_id) AS last_trade_id,
+                      MIN(is_final) AS all_final
+                 FROM klines
+                WHERE symbol=? AND interval_=? AND open_time>=? AND open_time<=?
+                GROUP BY bn) g
+         JOIN klines f ON f.symbol=? AND f.interval_=? AND f.open_time=g.first_t
+         JOIN klines l ON l.symbol=? AND l.interval_=? AND l.open_time=g.last_t
+        ORDER BY g.bn ASC`,
+      [off, size, this.symbol, this.interval, fromOpen, toOpen, this.symbol, this.interval, this.symbol, this.interval],
+    );
+    return rows.map((r) => {
+      const openTime = Number(r.bn) * size + off;
+      return {
+        openTime,
+        closeTime: openTime + size - 1,
+        open: new Decimal(r.open),
+        high: new Decimal(r.high),
+        low: new Decimal(r.low),
+        close: new Decimal(r.close),
+        volume: new Decimal(r.volume),
+        quoteVolume: new Decimal(r.quote_volume),
+        trades: Number(r.trades),
+        takerBuyBase: new Decimal(r.taker_buy_base),
+        takerBuyQuote: new Decimal(r.taker_buy_quote),
+        firstTradeId: Number(r.first_trade_id),
+        lastTradeId: Number(r.last_trade_id),
+        isFinal: Number(r.all_final) === 1 && Number(r.last_t) === openTime + size - MINUTE_MS,
+        source: r.source,
+      };
+    });
+  }
+
+  /** Binance /api/v3/klines semantics for any interval; 1m is read directly, the rest are rolled up. */
+  async klinesFor(
+    interval: Interval,
+    opts: { startTime?: number; endTime?: number; limit: number },
+  ): Promise<Candle[]> {
+    if (interval === this.interval) return this.klines(opts);
+    const size = INTERVAL_MS[interval];
+    let from: number;
+    let to: number;
+    if (opts.startTime !== undefined) {
+      from = floorInterval(opts.startTime, interval);
+      if (from < opts.startTime) from += size; // first candle opening at or after startTime
+      to = from + (opts.limit - 1) * size;
+      if (opts.endTime !== undefined) to = Math.min(to, floorInterval(opts.endTime, interval));
+    } else {
+      const latest = opts.endTime ?? (await this.latestCandle())?.openTime;
+      if (latest === undefined) return [];
+      to = floorInterval(latest, interval);
+      from = to - (opts.limit - 1) * size;
+    }
+    if (to < from) return [];
+    return this.rollup(interval, from, to + size - MINUTE_MS);
   }
 
   async getState(key: string): Promise<string | null> {

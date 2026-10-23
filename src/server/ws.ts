@@ -3,23 +3,27 @@ import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Logger } from '../util/logger';
 
+interface Client {
+  mode: 'raw' | 'combined';
+  streams: Set<string>;
+}
+
 /**
- * Binance-compatible market stream endpoints:
- *   raw:      /ws/opzaluna@kline_1m           -> payload as-is
- *   combined: /stream?streams=opzaluna@kline_1m -> {"stream": "...", "data": payload}
+ * Binance-compatible market stream endpoints, one stream per interval:
+ *   raw:      /ws/opzaluna@kline_1m                              -> payload as-is
+ *   combined: /stream?streams=opzaluna@kline_1m/opzaluna@kline_1h -> {"stream": "...", "data": payload}
  */
 export class KlineWsServer {
   private readonly wss = new WebSocketServer({ noServer: true });
-  private readonly raw = new Set<WebSocket>();
-  private readonly combined = new Set<WebSocket>();
+  private readonly clients = new Map<WebSocket, Client>();
   private readonly alive = new WeakMap<WebSocket, boolean>();
   private readonly heartbeat: NodeJS.Timeout;
-  readonly streamName: string;
+  readonly streamNames: string[];
 
-  constructor(symbol: string, interval: string, private readonly log: Logger) {
-    this.streamName = `${symbol.toLowerCase()}@kline_${interval}`;
+  constructor(symbol: string, intervals: readonly string[], private readonly log: Logger) {
+    this.streamNames = intervals.map((i) => this.streamName(symbol, i));
     this.heartbeat = setInterval(() => {
-      for (const ws of [...this.raw, ...this.combined]) {
+      for (const ws of this.clients.keys()) {
         if (this.alive.get(ws) === false) {
           ws.terminate();
           continue;
@@ -30,58 +34,66 @@ export class KlineWsServer {
     }, 30_000);
   }
 
+  streamName(symbol: string, interval: string): string {
+    return `${symbol.toLowerCase()}@kline_${interval}`;
+  }
+
   get clientCount(): number {
-    return this.raw.size + this.combined.size;
+    return this.clients.size;
   }
 
   /** Returns true if the upgrade was for one of our paths. */
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
     const url = new URL(req.url ?? '/', 'http://localhost');
     const path = url.pathname.toLowerCase();
-    let mode: 'raw' | 'combined' | null = null;
-    if (path === `/ws/${this.streamName}`) mode = 'raw';
-    else if (path === '/stream') {
+    let client: Client | null = null;
+    if (path.startsWith('/ws/')) {
+      const stream = path.slice('/ws/'.length);
+      if (this.streamNames.includes(stream)) client = { mode: 'raw', streams: new Set([stream]) };
+    } else if (path === '/stream') {
       const streams = (url.searchParams.get('streams') ?? '').toLowerCase().split('/');
-      if (streams.includes(this.streamName)) mode = 'combined';
+      const ours = streams.filter((s) => this.streamNames.includes(s));
+      if (ours.length) client = { mode: 'combined', streams: new Set(ours) };
     }
-    if (!mode) return false;
-    this.wss.handleUpgrade(req, socket, head, (ws) => this.attach(ws, mode!));
+    if (!client) return false;
+    this.wss.handleUpgrade(req, socket, head, (ws) => this.attach(ws, client!));
     return true;
   }
 
-  private attach(ws: WebSocket, mode: 'raw' | 'combined'): void {
-    const set = mode === 'raw' ? this.raw : this.combined;
-    set.add(ws);
+  private attach(ws: WebSocket, client: Client): void {
+    this.clients.set(ws, client);
     this.alive.set(ws, true);
     ws.on('pong', () => this.alive.set(ws, true));
-    ws.on('close', () => set.delete(ws));
-    ws.on('error', () => set.delete(ws));
+    ws.on('close', () => this.clients.delete(ws));
+    ws.on('error', () => this.clients.delete(ws));
     // Accept Binance-style control frames so existing clients don't choke.
     ws.on('message', (data) => {
       try {
         const msg = JSON.parse(data.toString());
         if (msg && typeof msg.method === 'string') {
-          const result = msg.method === 'LIST_SUBSCRIPTIONS' ? [this.streamName] : null;
+          const result = msg.method === 'LIST_SUBSCRIPTIONS' ? [...client.streams] : null;
           ws.send(JSON.stringify({ result, id: msg.id ?? null }));
         }
       } catch {
         /* ignore */
       }
     });
-    this.log.info({ mode, clients: this.clientCount }, 'ws client connected');
+    this.log.info({ mode: client.mode, streams: [...client.streams], clients: this.clientCount }, 'ws client connected');
   }
 
-  broadcast(payload: object): void {
-    if (!this.clientCount) return;
-    const raw = JSON.stringify(payload);
-    const wrapped = JSON.stringify({ stream: this.streamName, data: payload });
-    for (const ws of this.raw) if (ws.readyState === WebSocket.OPEN) ws.send(raw);
-    for (const ws of this.combined) if (ws.readyState === WebSocket.OPEN) ws.send(wrapped);
+  broadcast(stream: string, payload: object): void {
+    let raw: string | undefined;
+    let wrapped: string | undefined;
+    for (const [ws, c] of this.clients) {
+      if (!c.streams.has(stream) || ws.readyState !== WebSocket.OPEN) continue;
+      if (c.mode === 'raw') ws.send((raw ??= JSON.stringify(payload)));
+      else ws.send((wrapped ??= JSON.stringify({ stream, data: payload })));
+    }
   }
 
   close(): void {
     clearInterval(this.heartbeat);
-    for (const ws of [...this.raw, ...this.combined]) ws.close(1001, 'server shutdown');
+    for (const ws of this.clients.keys()) ws.close(1001, 'server shutdown');
     this.wss.close();
   }
 }

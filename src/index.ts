@@ -10,7 +10,8 @@ import { KlineWsServer } from './server/ws';
 import { createHttpServer } from './server/http';
 import { toBinanceWs } from './candles/format';
 import type { Candle } from './candles/aggregator';
-import { sleep } from './util/time';
+import { INTERVALS, type Interval, LiveIntervalCandle } from './candles/intervals';
+import { MINUTE_MS, sleep } from './util/time';
 
 async function main(): Promise<void> {
   const cfg = loadConfig();
@@ -38,13 +39,37 @@ async function main(): Promise<void> {
   const lcd = new LcdClient(cfg.lcdUrls, cfg.requestTimeoutMs, log.child({ mod: 'lcd' }));
   const collector = new Collector(cfg, repo, rpc, lcd, log.child({ mod: 'collector' }));
 
-  const wsServer = new KlineWsServer(cfg.symbol, cfg.interval, log.child({ mod: 'ws-server' }));
-  collector.on('kline', (c: Candle) => wsServer.broadcast(toBinanceWs(c, cfg)));
+  const wsServer = new KlineWsServer(cfg.symbol, INTERVALS, log.child({ mod: 'ws-server' }));
+  const publish = (interval: Interval, c: Candle) =>
+    wsServer.broadcast(wsServer.streamName(cfg.symbol, interval), toBinanceWs(c, { ...cfg, interval }));
+
+  // Higher intervals are rolled up from the 1m stream, in order, on their own queue.
+  const rollups = INTERVALS.filter((i) => i !== cfg.interval).map(
+    (i) =>
+      new LiveIntervalCandle(i, async (interval, from, to) => (await repo.rollup(interval, from, to - MINUTE_MS))[0] ?? null),
+  );
+  let rollupQueue = Promise.resolve();
+  collector.on('kline', (c: Candle) => {
+    publish(cfg.interval, c);
+    rollupQueue = rollupQueue.then(async () => {
+      for (const r of rollups) {
+        try {
+          publish(r.interval, await r.onMinute(c));
+        } catch (err) {
+          r.invalidate();
+          log.error({ err, interval: r.interval }, 'interval rollup failed');
+        }
+      }
+    });
+  });
+  collector.on('rebuilt', () => {
+    rollupQueue = rollupQueue.then(() => rollups.forEach((r) => r.invalidate()));
+  });
 
   const server = createHttpServer(cfg, repo, collector, wsServer, log.child({ mod: 'http' }));
   await new Promise<void>((resolve) => server.listen(cfg.httpPort, cfg.httpHost, resolve));
   log.info(
-    { port: cfg.httpPort, ws: `/ws/${wsServer.streamName}`, rest: '/api/v3/klines' },
+    { port: cfg.httpPort, ws: wsServer.streamNames.map((n) => `/ws/${n}`), rest: '/api/v3/klines', intervals: INTERVALS },
     'http/ws server listening',
   );
 

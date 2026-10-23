@@ -26,7 +26,8 @@ export interface CollectorHealth {
 
 /**
  * Orchestrates: Tendermint WS (swaps + block headers) -> raw_swaps -> live
- * candle builder -> MySQL + 'kline' events. All state changes run through a
+ * candle builder -> MySQL + 'kline' events (1m), plus 'rebuilt' when closed
+ * minutes were recomputed in the DB. All state changes run through a
  * single serial queue so ordering is preserved across async DB calls.
  */
 export class Collector extends EventEmitter {
@@ -223,6 +224,7 @@ export class Collector extends EventEmitter {
     if (lateFrom !== null && this.builder.current) {
       this.log.warn({ from: lateFrom, to: this.builder.current.openTime }, 'late swaps: rebuilding closed candles in DB');
       const last = await rebuildRange(this.repo, lateFrom, this.builder.current.openTime);
+      this.emit('rebuilt', lateFrom);
       if (last) {
         this.builder.resetPrevClose(last);
         await this.publishUpdate(this.builder.snapshot());

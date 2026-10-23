@@ -2,11 +2,13 @@
 
 Collects OPZA/LUNA swaps on Terra 2.0 (`phoenix-1`), builds 1‑minute OHLCV candles, stores them in MySQL and re‑publishes them **in Binance kline format**, so existing consumers can treat `OPZALUNA` like any Binance symbol.
 
+Intervals: `1m` `3m` `5m` `15m` `1h` `4h` `1d` `1w`. Only 1m candles are stored; the others are rolled up from them (in SQL for REST, incrementally from the live 1m stream for WebSocket). Buckets are UTC‑aligned and weeks open Monday 00:00 UTC, as on Binance.
+
 | Interface | Path | Binance equivalent |
 |---|---|---|
-| WebSocket (raw) | `ws://host:8080/ws/opzaluna@kline_1m` | `wss://stream.binance.com/ws/<sym>@kline_1m` |
-| WebSocket (combined) | `ws://host:8080/stream?streams=opzaluna@kline_1m` | `/stream?streams=...` (`{stream,data}` wrapper) |
-| REST | `GET /api/v3/klines?symbol=OPZALUNA&interval=1m&startTime&endTime&limit` | `/api/v3/klines` |
+| WebSocket (raw) | `ws://host:8080/ws/opzaluna@kline_<interval>` | `wss://stream.binance.com/ws/<sym>@kline_<interval>` |
+| WebSocket (combined) | `ws://host:8080/stream?streams=opzaluna@kline_1m/opzaluna@kline_1h` | `/stream?streams=...` (`{stream,data}` wrapper) |
+| REST | `GET /api/v3/klines?symbol=OPZALUNA&interval=<interval>&startTime&endTime&limit` | `/api/v3/klines` |
 | REST | `GET /api/v3/ping`, `GET /api/v3/time` | same |
 | Health | `GET /health` (200 ok / 503 degraded) | – |
 
@@ -30,7 +32,8 @@ Tendermint RPC /websocket ──► Tx events (wasm._contract_address = pair, ac
 * **Closing (x=true)**: a minute closes as soon as a swap from a later minute arrives (blocks arrive in order), or `CANDLE_CLOSE_GRACE_MS` (default 10s) after the minute ends to allow the minute's last block (~6s block time) to arrive. Final candles therefore arrive ~10s after the minute boundary rather than exactly on it.
 * **Empty minutes** become `o=h=l=c=previous close`, volume 0, `n=0`, `f=L=-1` (Binance's convention). The pool spot price is used only when there is no trade history yet.
 * **Disconnects**: exponential backoff with jitter, rotating to the next `RPC_URLS`/`RPC_WS_URLS` entry after 2 failures, and a silence watchdog (`WS_STALE_MS`). On every reconnect the collector `tx_search`es the block gap (`last processed height+1 … first live height-1`) and inserts the missed swaps. A failed backfill is retried every 30s while live processing continues.
-* **Late swaps** (belonging to an already-closed minute) are stored and the affected candles are recomputed in MySQL from `raw_swaps`; they are not re-broadcast (Binance never re-emits a closed kline).
+* **Late swaps** (belonging to an already-closed minute) are stored and the affected candles are recomputed in MySQL from `raw_swaps`; they are not re-broadcast (Binance never re-emits a closed kline). Open higher-interval candles are reloaded from MySQL so their next update includes the correction.
+* **Higher intervals** close (x=true) together with their last minute, so a 1h candle closes ~10s after the hour like the 1m one.
 * **Restarts**: `last_height` is persisted in `collector_state`; on start, missed minutes are rebuilt, the current minute is replayed from `raw_swaps`, then the block gap is backfilled.
 * **No floats**: all amounts are parsed from integer strings into `decimal.js` (80 significant digits); MySQL `DECIMAL` values are read back as strings. Output strings use `PRICE_PRECISION` / `QTY_PRECISION` decimals (default 8, like Binance) — raise `PRICE_PRECISION` if OPZA trades below 1e‑8 LUNA. The DB stores 18 decimals.
 

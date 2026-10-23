@@ -1,6 +1,7 @@
 import http from 'node:http';
 import type { Config } from '../config';
 import { toBinanceRest } from '../candles/format';
+import { isInterval } from '../candles/intervals';
 import type { Repo } from '../db/repo';
 import type { Logger } from '../util/logger';
 import type { KlineWsServer } from './ws';
@@ -63,7 +64,7 @@ export function createHttpServer(
         if (symbol !== cfg.symbol) return binanceError(res, -1121, 'Invalid symbol.');
         const interval = url.searchParams.get('interval');
         if (!interval) return binanceError(res, -1102, "Mandatory parameter 'interval' was not sent, was empty/null, or malformed.");
-        if (interval !== cfg.interval) return binanceError(res, -1120, 'Invalid interval.');
+        if (!isInterval(interval)) return binanceError(res, -1120, 'Invalid interval.');
         const startTime = parseIntParam(url.searchParams.get('startTime'));
         const endTime = parseIntParam(url.searchParams.get('endTime'));
         const limitP = parseIntParam(url.searchParams.get('limit'));
@@ -74,7 +75,7 @@ export function createHttpServer(
         if (startTime !== undefined && endTime !== undefined && startTime > endTime) {
           return binanceError(res, -1023, 'Start time is greater than end time.');
         }
-        const candles = await repo.klines({ startTime, endTime, limit });
+        const candles = await repo.klinesFor(interval, { startTime, endTime, limit });
         return send(res, 200, candles.map((c) => toBinanceRest(c, cfg)));
       }
 
