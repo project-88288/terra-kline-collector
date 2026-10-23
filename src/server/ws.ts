@@ -9,7 +9,7 @@ interface Client {
 }
 
 /**
- * Binance-compatible market stream endpoints, one stream per interval:
+ * Binance-compatible market stream endpoints, one stream per symbol and interval:
  *   raw:      /ws/opzaluna@kline_1m                              -> payload as-is
  *   combined: /stream?streams=opzaluna@kline_1m/opzaluna@kline_1h -> {"stream": "...", "data": payload}
  */
@@ -20,8 +20,8 @@ export class KlineWsServer {
   private readonly heartbeat: NodeJS.Timeout;
   readonly streamNames: string[];
 
-  constructor(symbol: string, intervals: readonly string[], private readonly log: Logger) {
-    this.streamNames = intervals.map((i) => this.streamName(symbol, i));
+  constructor(symbols: readonly string[], intervals: readonly string[], private readonly log: Logger) {
+    this.streamNames = symbols.flatMap((s) => intervals.map((i) => this.streamName(s, i)));
     this.heartbeat = setInterval(() => {
       for (const ws of this.clients.keys()) {
         if (this.alive.get(ws) === false) {

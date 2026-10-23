@@ -1,15 +1,17 @@
 import http from 'node:http';
-import type { Config } from '../config';
-import { toBinanceRest } from '../candles/format';
+import { type FormatOpts, toBinanceRest } from '../candles/format';
 import { isInterval } from '../candles/intervals';
 import type { Repo } from '../db/repo';
 import type { Logger } from '../util/logger';
 import type { KlineWsServer } from './ws';
 
-import type { CollectorHealth } from '../collector/service';
+/** Health of one symbol's source; `ok: false` makes /health answer 503. */
+export type HealthCheck = () => { ok: boolean };
 
-export interface HealthSource {
-  health(): CollectorHealth;
+/** A symbol served over REST: its candle store and output precision. */
+export interface SymbolFeed {
+  repo: Repo;
+  format: Pick<FormatOpts, 'pricePrecision' | 'qtyPrecision'>;
 }
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
@@ -30,9 +32,9 @@ function parseIntParam(v: string | null): number | undefined | 'bad' {
 }
 
 export function createHttpServer(
-  cfg: Config,
-  repo: Repo,
-  collector: HealthSource,
+  feeds: Map<string, SymbolFeed>,
+  db: Repo,
+  checks: Map<string, HealthCheck>,
   wsServer: KlineWsServer,
   log: Logger,
 ): http.Server {
@@ -42,16 +44,14 @@ export function createHttpServer(
       if (req.method !== 'GET') return send(res, 405, { code: -1, msg: 'Method not allowed' });
 
       if (url.pathname === '/health') {
-        const h = collector.health();
-        const dbOk = await repo.ping();
-        const blockFresh = h.lastBlockTime !== null && Date.now() - h.lastBlockTime < 120_000;
-        const ok = dbOk && h.ws.connected && blockFresh;
+        const dbOk = await db.ping();
+        const symbols = Object.fromEntries([...checks].map(([symbol, check]) => [symbol, check()]));
+        const ok = dbOk && Object.values(symbols).every((h) => h.ok);
         return send(res, ok ? 200 : 503, {
           status: ok ? 'ok' : 'degraded',
           db: { ok: dbOk },
-          blockFresh,
           wsClients: wsServer.clientCount,
-          ...h,
+          symbols,
         });
       }
 
@@ -61,7 +61,8 @@ export function createHttpServer(
       if (url.pathname === '/api/v3/klines') {
         const symbol = (url.searchParams.get('symbol') ?? '').toUpperCase();
         if (!symbol) return binanceError(res, -1102, "Mandatory parameter 'symbol' was not sent, was empty/null, or malformed.");
-        if (symbol !== cfg.symbol) return binanceError(res, -1121, 'Invalid symbol.');
+        const feed = feeds.get(symbol);
+        if (!feed) return binanceError(res, -1121, 'Invalid symbol.');
         const interval = url.searchParams.get('interval');
         if (!interval) return binanceError(res, -1102, "Mandatory parameter 'interval' was not sent, was empty/null, or malformed.");
         if (!isInterval(interval)) return binanceError(res, -1120, 'Invalid interval.');
@@ -75,8 +76,8 @@ export function createHttpServer(
         if (startTime !== undefined && endTime !== undefined && startTime > endTime) {
           return binanceError(res, -1023, 'Start time is greater than end time.');
         }
-        const candles = await repo.klinesFor(interval, { startTime, endTime, limit });
-        return send(res, 200, candles.map((c) => toBinanceRest(c, cfg)));
+        const candles = await feed.repo.klinesFor(interval, { startTime, endTime, limit });
+        return send(res, 200, candles.map((c) => toBinanceRest(c, feed.format)));
       }
 
       send(res, 404, { code: -1, msg: 'Not found' });

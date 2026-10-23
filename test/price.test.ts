@@ -5,8 +5,8 @@ import type { AbciEvent, PairAssets } from '../src/terra/types';
 
 const OPZA = 'terra1opzatokencontractxxxxxxxxxxxxxxxxxxxxxx';
 const PAIR = 'terra1paircontractxxxxxxxxxxxxxxxxxxxxxxxxxxx';
-const assets6: PairAssets = { opzaAsset: OPZA, opzaDecimals: 6, lunaDenom: 'uluna', lunaDecimals: 6 };
-const assets18: PairAssets = { ...assets6, opzaDecimals: 18 };
+const assets6: PairAssets = { baseAsset: OPZA, baseDecimals: 6, quoteAsset: 'uluna', quoteDecimals: 6 };
+const assets18: PairAssets = { ...assets6, baseDecimals: 18 };
 
 describe('decimal math', () => {
   it('scales base units exactly', () => {

@@ -1,15 +1,38 @@
 import 'dotenv/config';
+import type { PairAssets } from '../terra/types';
 
 export type AttrEncoding = 'auto' | 'plain' | 'base64';
 
-export interface Config {
+/** An on-chain pool whose swaps are collected into 1m candles under `symbol`. */
+export interface Market {
   symbol: string;
-  interval: '1m';
-  opzaAsset: string;
-  opzaDecimals: number;
-  lunaDenom: string;
-  lunaDecimals: number;
   pairContract: string;
+  assets: PairAssets;
+}
+
+/** A Binance spot market mirrored into 1m candles under its Binance symbol. */
+export interface BinanceMarket {
+  symbol: string;
+  restUrls: string[];
+}
+
+/** A symbol priced as base market x quote market (OPZA/USDT = OPZA/LUNA x LUNA/USDT). */
+export interface DerivedMarket {
+  symbol: string;
+  base: string;
+  quote: string;
+  pricePrecision: number;
+}
+
+export interface Config {
+  /** Stored candle interval; every other interval is rolled up from it. */
+  interval: '1m';
+  /** OPZALUNA, from chain. */
+  market: Market;
+  /** LUNAUSDT, from Binance. */
+  binance: BinanceMarket;
+  /** OPZAUSDT = OPZALUNA x LUNAUSDT. */
+  derived: DerivedMarket;
   dex: string;
   rpcUrls: string[];
   rpcWsUrls: string[];
@@ -86,14 +109,28 @@ export function loadConfig(): Config {
   if (!['auto', 'plain', 'base64'].includes(enc)) {
     throw new ConfigError('EVENT_ATTR_ENCODING must be auto|plain|base64');
   }
-  const cfg: Config = {
+  const lunaDenom = str('LUNA_DENOM', 'uluna');
+  const lunaDecimals = int('LUNA_DECIMALS', 6);
+  const opza: Market = {
     symbol: str('SYMBOL', 'OPZALUNA').toUpperCase(),
-    interval: '1m',
-    opzaAsset: str('OPZA_ASSET'),
-    opzaDecimals: int('OPZA_DECIMALS', 6),
-    lunaDenom: str('LUNA_DENOM', 'uluna'),
-    lunaDecimals: int('LUNA_DECIMALS', 6),
     pairContract: str('PAIR_CONTRACT'),
+    assets: { baseAsset: str('OPZA_ASSET'), baseDecimals: int('OPZA_DECIMALS', 6), quoteAsset: lunaDenom, quoteDecimals: lunaDecimals },
+  };
+  const binanceRest = list('BINANCE_REST_URLS', false);
+  const binance: BinanceMarket = {
+    symbol: 'LUNAUSDT',
+    restUrls: binanceRest.length ? binanceRest : ['https://api.binance.com', 'https://data-api.binance.vision'],
+  };
+  const cfg: Config = {
+    interval: '1m',
+    market: opza,
+    binance,
+    derived: {
+      symbol: 'OPZAUSDT',
+      base: opza.symbol,
+      quote: binance.symbol,
+      pricePrecision: int('DERIVED_PRICE_PRECISION', 12, 0),
+    },
     dex: str('DEX', 'astroport').toLowerCase(),
     rpcUrls,
     rpcWsUrls: explicitWs.length ? explicitWs : rpcUrls.map(rpcToWs),
@@ -121,9 +158,10 @@ export function loadConfig(): Config {
     },
     logLevel: str('LOG_LEVEL', 'info'),
   };
-  if (cfg.opzaAsset.startsWith('<') || cfg.pairContract.startsWith('<')) {
+  if (opza.assets.baseAsset.startsWith('<') || opza.pairContract.startsWith('<')) {
     throw new ConfigError('OPZA_ASSET / PAIR_CONTRACT still contain placeholder values - edit .env');
   }
-  if (cfg.opzaAsset === cfg.lunaDenom) throw new ConfigError('OPZA_ASSET must differ from LUNA_DENOM');
+  if (opza.assets.baseAsset === lunaDenom) throw new ConfigError('OPZA_ASSET must differ from LUNA_DENOM');
+  if ([binance.symbol, cfg.derived.symbol].includes(opza.symbol)) throw new ConfigError(`SYMBOL must not be ${opza.symbol}`);
   return cfg;
 }

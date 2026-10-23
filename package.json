@@ -1,7 +1,7 @@
 {
   "name": "terra-kline-collector",
   "version": "1.0.0",
-  "description": "Collects OPZA/LUNA swaps on Terra (phoenix-1), builds 1m candles (rolled up to 3m-1w), stores them in MySQL and re-publishes them in Binance kline format",
+  "description": "Collects OPZA/LUNA swaps on Terra (phoenix-1), builds 1m candles (rolled up to 3m-1w), plus LUNA/USDT from Binance and a derived OPZA/USDT, stores them in MySQL and re-publishes them in Binance kline format",
   "main": "dist/index.js",
   "private": true,
   "engines": { "node": ">=20" },

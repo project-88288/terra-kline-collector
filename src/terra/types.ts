@@ -12,7 +12,7 @@ export interface AbciEvent {
 
 export type Side = 'BUY' | 'SELL';
 
-/** A swap on the OPZA/LUNA pair, normalised to "price = LUNA per OPZA". */
+/** A swap on a pair, normalised to "price = quote per base" (OPZA/LUNA: LUNA per OPZA). */
 export interface Swap {
   txHash: string;
   /** Index of the wasm event inside the tx - with txHash, the dedupe key. */
@@ -20,12 +20,12 @@ export interface Swap {
   height: number;
   /** Block time in epoch ms (UTC). */
   timeMs: number;
-  /** BUY = taker paid LUNA and received OPZA (Binance "taker buy"). */
+  /** BUY = taker paid quote and received base (Binance "taker buy"). */
   side: Side;
   price: Decimal;
-  /** OPZA amount. */
+  /** Base amount. */
   baseQty: Decimal;
-  /** LUNA amount. */
+  /** Quote amount. */
   quoteQty: Decimal;
   offerAsset: string;
   askAsset: string;
@@ -35,9 +35,10 @@ export interface Swap {
   tradeId?: number;
 }
 
+/** Asset ids (CW20 address or native denom) as they appear in swap events / pool info. */
 export interface PairAssets {
-  opzaAsset: string;
-  opzaDecimals: number;
-  lunaDenom: string;
-  lunaDecimals: number;
+  baseAsset: string;
+  baseDecimals: number;
+  quoteAsset: string;
+  quoteDecimals: number;
 }

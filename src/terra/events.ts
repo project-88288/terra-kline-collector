@@ -49,7 +49,7 @@ export interface SwapContext {
   timeMs: number;
 }
 
-/** Turn offer/return amounts into a normalised swap, or null if it is not an OPZA<->LUNA swap. */
+/** Turn offer/return amounts into a normalised swap, or null if it is not a base<->quote swap. */
 export function swapFromAmounts(
   assets: PairAssets,
   offerAsset: string,
@@ -60,14 +60,14 @@ export function swapFromAmounts(
   let side: Swap['side'];
   let baseQty: Decimal;
   let quoteQty: Decimal;
-  if (offerAsset === assets.lunaDenom && askAsset === assets.opzaAsset) {
-    side = 'BUY'; // taker gives LUNA, receives OPZA
-    quoteQty = fromBaseUnits(offerAmount, assets.lunaDecimals);
-    baseQty = fromBaseUnits(returnAmount, assets.opzaDecimals);
-  } else if (offerAsset === assets.opzaAsset && askAsset === assets.lunaDenom) {
+  if (offerAsset === assets.quoteAsset && askAsset === assets.baseAsset) {
+    side = 'BUY'; // taker gives quote, receives base
+    quoteQty = fromBaseUnits(offerAmount, assets.quoteDecimals);
+    baseQty = fromBaseUnits(returnAmount, assets.baseDecimals);
+  } else if (offerAsset === assets.baseAsset && askAsset === assets.quoteAsset) {
     side = 'SELL';
-    baseQty = fromBaseUnits(offerAmount, assets.opzaDecimals);
-    quoteQty = fromBaseUnits(returnAmount, assets.lunaDecimals);
+    baseQty = fromBaseUnits(offerAmount, assets.baseDecimals);
+    quoteQty = fromBaseUnits(returnAmount, assets.quoteDecimals);
   } else {
     return null;
   }
@@ -114,21 +114,24 @@ export function parseSwaps(
   return out;
 }
 
-/** Pool reserves -> spot price (LUNA per OPZA). Works for Astroport / Terraswap / White Whale `{"pool":{}}`. */
+/**
+ * Pool reserves -> spot price (quote per base). Works for Astroport / Terraswap / White Whale `{"pool":{}}`.
+ * Exact for constant-product pools; for concentrated pools it only approximates the price.
+ */
 export function spotFromPool(pool: unknown, assets: PairAssets): Decimal | null {
   const list = (pool as { assets?: unknown[] })?.assets;
   if (!Array.isArray(list)) return null;
-  let opza: Decimal | null = null;
-  let luna: Decimal | null = null;
+  let base: Decimal | null = null;
+  let quote: Decimal | null = null;
   for (const a of list as Array<{ info?: any; amount?: string }>) {
     const id: string | undefined =
       a.info?.native_token?.denom ?? a.info?.token?.contract_addr ?? a.info?.native ?? a.info?.cw20;
     if (!id || typeof a.amount !== 'string') continue;
-    if (id === assets.opzaAsset) opza = fromBaseUnits(a.amount, assets.opzaDecimals);
-    else if (id === assets.lunaDenom) luna = fromBaseUnits(a.amount, assets.lunaDecimals);
+    if (id === assets.baseAsset) base = fromBaseUnits(a.amount, assets.baseDecimals);
+    else if (id === assets.quoteAsset) quote = fromBaseUnits(a.amount, assets.quoteDecimals);
   }
-  if (!opza || !luna || opza.lte(0)) return null;
-  return luna.div(opza);
+  if (!base || !quote || base.lte(0)) return null;
+  return quote.div(base);
 }
 
 export function toDecimal(v: string): Decimal {

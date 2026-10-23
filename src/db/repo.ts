@@ -129,6 +129,16 @@ export class Repo {
     return rows[0] ? rowToCandle(rows[0]) : null;
   }
 
+  /** Stored candles with open time in [fromOpen, toOpenExclusive), ascending. */
+  async candlesInRange(fromOpen: number, toOpenExclusive: number): Promise<Candle[]> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT ${KLINE_COLS} FROM klines WHERE symbol=? AND interval_=? AND open_time>=? AND open_time<?
+        ORDER BY open_time ASC`,
+      [this.symbol, this.interval, fromOpen, toOpenExclusive],
+    );
+    return rows.map(rowToCandle);
+  }
+
   /** Binance /api/v3/klines semantics for startTime / endTime / limit. */
   async klines(opts: { startTime?: number; endTime?: number; limit: number }): Promise<Candle[]> {
     const where = ['symbol=?', 'interval_=?'];

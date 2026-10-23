@@ -7,7 +7,10 @@ import { RpcClient } from './terra/rpc';
 import { LcdClient } from './terra/lcd';
 import { Collector } from './collector/service';
 import { KlineWsServer } from './server/ws';
-import { createHttpServer } from './server/http';
+import type { EventEmitter } from 'node:events';
+import { type HealthCheck, type SymbolFeed, createHttpServer } from './server/http';
+import { DerivedCollector } from './collector/derived';
+import { BinanceKlines, BinanceSource } from './binance/source';
 import { toBinanceWs } from './candles/format';
 import type { Candle } from './candles/aggregator';
 import { INTERVALS, type Interval, LiveIntervalCandle } from './candles/intervals';
@@ -17,7 +20,14 @@ async function main(): Promise<void> {
   const cfg = loadConfig();
   const log = createLogger(cfg.logLevel);
   log.info(
-    { symbol: cfg.symbol, pair: cfg.pairContract, dex: cfg.dex, rpc: cfg.rpcUrls, lcd: cfg.lcdUrls },
+    {
+      chain: { symbol: cfg.market.symbol, pair: cfg.market.pairContract },
+      binance: cfg.binance,
+      derived: cfg.derived,
+      dex: cfg.dex,
+      rpc: cfg.rpcUrls,
+      lcd: cfg.lcdUrls,
+    },
     'starting terra-kline-collector',
   );
 
@@ -34,46 +44,84 @@ async function main(): Promise<void> {
   }
 
   const pool = createPool(cfg.mysql);
-  const repo = new Repo(pool, cfg.symbol, cfg.interval);
   const rpc = new RpcClient(cfg.rpcUrls, cfg.requestTimeoutMs, log.child({ mod: 'rpc' }));
   const lcd = new LcdClient(cfg.lcdUrls, cfg.requestTimeoutMs, log.child({ mod: 'lcd' }));
-  const collector = new Collector(cfg, repo, rpc, lcd, log.child({ mod: 'collector' }));
+  const qty = { qtyPrecision: cfg.qtyPrecision };
 
-  const wsServer = new KlineWsServer(cfg.symbol, INTERVALS, log.child({ mod: 'ws-server' }));
-  const publish = (interval: Interval, c: Candle) =>
-    wsServer.broadcast(wsServer.streamName(cfg.symbol, interval), toBinanceWs(c, { ...cfg, interval }));
-
-  // Higher intervals are rolled up from the 1m stream, in order, on their own queue.
-  const rollups = INTERVALS.filter((i) => i !== cfg.interval).map(
-    (i) =>
-      new LiveIntervalCandle(i, async (interval, from, to) => (await repo.rollup(interval, from, to - MINUTE_MS))[0] ?? null),
+  const { market, binance, derived: d } = cfg;
+  const chainRepo = new Repo(pool, market.symbol, cfg.interval);
+  const binanceRepo = new Repo(pool, binance.symbol, cfg.interval);
+  const derivedRepo = new Repo(pool, d.symbol, cfg.interval);
+  const collector = new Collector(cfg, market, chainRepo, rpc, lcd, log.child({ mod: 'collector', symbol: market.symbol }));
+  const binanceApi = new BinanceKlines(binance.restUrls, cfg.requestTimeoutMs, log.child({ mod: 'binance' }));
+  const binanceSource = new BinanceSource(cfg, binance.symbol, binanceRepo, binanceApi, log.child({ mod: 'binance', symbol: binance.symbol }));
+  const derived = new DerivedCollector(
+    cfg, d, derivedRepo, chainRepo, binanceRepo, collector, binanceSource, log.child({ mod: 'derived', symbol: d.symbol }),
   );
-  let rollupQueue = Promise.resolve();
-  collector.on('kline', (c: Candle) => {
-    publish(cfg.interval, c);
-    rollupQueue = rollupQueue.then(async () => {
-      for (const r of rollups) {
-        try {
-          publish(r.interval, await r.onMinute(c));
-        } catch (err) {
-          r.invalidate();
-          log.error({ err, interval: r.interval }, 'interval rollup failed');
-        }
-      }
-    });
-  });
-  collector.on('rebuilt', () => {
-    rollupQueue = rollupQueue.then(() => rollups.forEach((r) => r.invalidate()));
-  });
 
-  const server = createHttpServer(cfg, repo, collector, wsServer, log.child({ mod: 'http' }));
+  const feeds = new Map<string, SymbolFeed>([
+    [market.symbol, { repo: chainRepo, format: { pricePrecision: cfg.pricePrecision, ...qty } }],
+    [binance.symbol, { repo: binanceRepo, format: { pricePrecision: cfg.pricePrecision, ...qty } }],
+    [d.symbol, { repo: derivedRepo, format: { pricePrecision: d.pricePrecision, ...qty } }],
+  ]);
+
+  const wsServer = new KlineWsServer([...feeds.keys()], INTERVALS, log.child({ mod: 'ws-server' }));
+
+  // Each symbol's 1m stream is published as is; higher intervals are rolled up
+  // from it, in order, on a per-symbol queue.
+  const wire = (symbol: string, source: EventEmitter) => {
+    const { repo, format } = feeds.get(symbol)!;
+    const publish = (interval: Interval, c: Candle) =>
+      wsServer.broadcast(wsServer.streamName(symbol, interval), toBinanceWs(c, { symbol, interval, ...format }));
+    const rollups = INTERVALS.filter((i) => i !== cfg.interval).map(
+      (i) =>
+        new LiveIntervalCandle(i, async (interval, from, to) => (await repo.rollup(interval, from, to - MINUTE_MS))[0] ?? null),
+    );
+    let rollupQueue = Promise.resolve();
+    source.on('kline', (c: Candle) => {
+      publish(cfg.interval, c);
+      rollupQueue = rollupQueue.then(async () => {
+        for (const r of rollups) {
+          try {
+            publish(r.interval, await r.onMinute(c));
+          } catch (err) {
+            r.invalidate();
+            log.error({ err, symbol, interval: r.interval }, 'interval rollup failed');
+          }
+        }
+      });
+    });
+    source.on('rebuilt', () => {
+      rollupQueue = rollupQueue.then(() => rollups.forEach((r) => r.invalidate()));
+    });
+  };
+  wire(market.symbol, collector);
+  wire(binance.symbol, binanceSource);
+  wire(d.symbol, derived);
+
+  const checks = new Map<string, HealthCheck>([
+    [
+      market.symbol,
+      () => {
+        const h = collector.health();
+        const blockFresh = h.lastBlockTime !== null && Date.now() - h.lastBlockTime < 120_000;
+        return { ok: h.ws.connected && blockFresh, source: 'chain', blockFresh, ...h };
+      },
+    ],
+    [binance.symbol, () => ({ source: 'binance', ...binanceSource.health() })],
+    [d.symbol, () => ({ ok: true, source: `${d.base} x ${d.quote}`, ...derived.health() })],
+  ]);
+  const server = createHttpServer(feeds, chainRepo, checks, wsServer, log.child({ mod: 'http' }));
   await new Promise<void>((resolve) => server.listen(cfg.httpPort, cfg.httpHost, resolve));
   log.info(
-    { port: cfg.httpPort, ws: wsServer.streamNames.map((n) => `/ws/${n}`), rest: '/api/v3/klines', intervals: INTERVALS },
+    { port: cfg.httpPort, symbols: [...feeds.keys()], intervals: INTERVALS, rest: '/api/v3/klines' },
     'http/ws server listening',
   );
 
   await collector.start();
+  await binanceSource.start();
+  // after the sources, so their history is stored first
+  await derived.start();
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
@@ -82,6 +130,8 @@ async function main(): Promise<void> {
     log.info({ signal }, 'shutting down');
     const force = setTimeout(() => process.exit(1), 15_000).unref();
     try {
+      await derived.stop();
+      binanceSource.stop();
       await collector.stop();
       wsServer.close();
       await new Promise<void>((r) => server.close(() => r()));

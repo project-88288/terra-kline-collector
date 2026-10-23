@@ -1,21 +1,12 @@
 import { createHash } from 'node:crypto';
-import type { Config } from '../config';
+import type { Config, Market } from '../config';
 import { buildCandles, type AggTrade } from '../candles/aggregator';
 import type { Repo } from '../db/repo';
 import type { Decimal } from '../util/decimal';
 import type { RpcClient } from '../terra/rpc';
 import { parseSwaps } from '../terra/events';
-import type { PairAssets, Swap } from '../terra/types';
+import type { Swap } from '../terra/types';
 import type { Logger } from '../util/logger';
-
-export function assetsOf(cfg: Config): PairAssets {
-  return {
-    opzaAsset: cfg.opzaAsset,
-    opzaDecimals: cfg.opzaDecimals,
-    lunaDenom: cfg.lunaDenom,
-    lunaDecimals: cfg.lunaDecimals,
-  };
-}
 
 export function txHashFromBytes(txB64: string): string {
   return createHash('sha256').update(Buffer.from(txB64, 'base64')).digest('hex').toUpperCase();
@@ -37,28 +28,28 @@ export function sortSwaps(swaps: Swap[]): Swap[] {
   return swaps.sort((a, b) => a.height - b.height || a.msgIndex - b.msgIndex);
 }
 
-/** Scan [fromHeight, toHeight] with tx_search for swaps on the pair. */
+/** Scan [fromHeight, toHeight] with tx_search for swaps on the market's pair. */
 export async function scanSwaps(
   rpc: RpcClient,
   cfg: Config,
+  market: Market,
   fromHeight: number,
   toHeight: number,
   log: Logger,
   chunk = 10_000,
 ): Promise<Swap[]> {
-  const assets = assetsOf(cfg);
   const out: Swap[] = [];
   for (let a = fromHeight; a <= toHeight; a += chunk) {
     const b = Math.min(toHeight, a + chunk - 1);
     let txs = 0;
-    for await (const tx of rpc.txsForContract(cfg.pairContract, a, b)) {
+    for await (const tx of rpc.txsForContract(market.pairContract, a, b)) {
       txs++;
       if (tx.tx_result?.code) continue; // failed tx
       const height = Number(tx.height);
       const timeMs = await rpc.blockTime(height);
-      out.push(...parseSwaps(tx.tx_result.events, { txHash: tx.hash, height, timeMs }, cfg.pairContract, assets, cfg.attrEncoding));
+      out.push(...parseSwaps(tx.tx_result.events, { txHash: tx.hash, height, timeMs }, market.pairContract, market.assets, cfg.attrEncoding));
     }
-    log.info({ fromHeight: a, toHeight: b, txs, swapsSoFar: out.length }, 'scanned block range');
+    log.info({ symbol: market.symbol, fromHeight: a, toHeight: b, txs, swapsSoFar: out.length }, 'scanned block range');
   }
   return sortSwaps(out);
 }

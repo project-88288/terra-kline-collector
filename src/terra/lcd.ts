@@ -18,11 +18,11 @@ export class LcdClient {
     return r.data;
   }
 
-  /** Spot price (LUNA per OPZA) from the pair's reserves. */
+  /** Spot price (quote per base) from the pair's reserves. */
   async spotPrice(pairContract: string, assets: PairAssets): Promise<Decimal> {
     const pool = await this.smartQuery<unknown>(pairContract, { pool: {} });
     const p = spotFromPool(pool, assets);
-    if (!p) throw new Error(`pool query did not contain both ${assets.opzaAsset} and ${assets.lunaDenom}`);
+    if (!p) throw new Error(`pool query did not contain both ${assets.baseAsset} and ${assets.quoteAsset}`);
     return p;
   }
 }

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import type { Config } from '../config';
+import type { Config, Market } from '../config';
 import type { Candle } from '../candles/aggregator';
 import { LiveCandleBuilder } from '../candles/builder';
 import type { Repo } from '../db/repo';
@@ -11,7 +11,7 @@ import type { AbciEvent, Swap } from '../terra/types';
 import type { Decimal } from '../util/decimal';
 import type { Logger } from '../util/logger';
 import { MINUTE_MS, floorMinute, parseChainTime } from '../util/time';
-import { assetsOf, rebuildRange, scanSwaps, sortSwaps, toAgg, txHashFromBytes } from './history';
+import { rebuildRange, scanSwaps, sortSwaps, toAgg, txHashFromBytes } from './history';
 
 export interface CollectorHealth {
   lastBlockHeight: number;
@@ -49,6 +49,7 @@ export class Collector extends EventEmitter {
 
   constructor(
     private readonly cfg: Config,
+    readonly market: Market,
     private readonly repo: Repo,
     private readonly rpc: RpcClient,
     private readonly lcd: LcdClient,
@@ -60,7 +61,7 @@ export class Collector extends EventEmitter {
       cfg.rpcWsUrls,
       [
         "tm.event='NewBlockHeader'",
-        `tm.event='Tx' AND wasm._contract_address='${cfg.pairContract}'`,
+        `tm.event='Tx' AND wasm._contract_address='${market.pairContract}'`,
       ],
       log.child({ mod: 'ws' }),
       { baseDelayMs: cfg.wsReconnectBaseMs, maxDelayMs: cfg.wsReconnectMaxMs, staleMs: cfg.wsStaleMs },
@@ -100,7 +101,7 @@ export class Collector extends EventEmitter {
     this.tickTimer = setInterval(() => this.scheduleTick(), 1_000);
     this.pollTimer = setInterval(() => void this.poll(), this.cfg.pollIntervalMs);
     void this.poll();
-    this.log.info({ lastHeight: this.lastHeight, symbol: this.cfg.symbol }, 'collector started');
+    this.log.info({ lastHeight: this.lastHeight }, 'collector started');
   }
 
   async stop(): Promise<void> {
@@ -156,7 +157,7 @@ export class Collector extends EventEmitter {
       void this.enqueue(async () => {
         await this.checkGap(height);
         const timeMs = await this.rpc.blockTime(height).catch(() => Date.now());
-        const swaps = parseSwaps(events, { txHash: hash, height, timeMs }, this.cfg.pairContract, assetsOf(this.cfg), this.cfg.attrEncoding);
+        const swaps = parseSwaps(events, { txHash: hash, height, timeMs }, this.market.pairContract, this.market.assets, this.cfg.attrEncoding);
         this.markHeight(height, timeMs);
         if (swaps.length) await this.handleSwaps(swaps);
       });
@@ -187,7 +188,7 @@ export class Collector extends EventEmitter {
   private async backfillGap(from: number, to: number): Promise<void> {
     this.log.info({ from, to }, 'backfilling missed blocks');
     try {
-      const swaps = await scanSwaps(this.rpc, this.cfg, from, to, this.log);
+      const swaps = await scanSwaps(this.rpc, this.cfg, this.market, from, to, this.log);
       await this.handleSwaps(swaps);
       this.log.info({ from, to, swaps: swaps.length }, 'gap backfill done');
     } catch (err) {
@@ -246,7 +247,7 @@ export class Collector extends EventEmitter {
   private async poll(): Promise<void> {
     let spot: Decimal;
     try {
-      spot = await this.lcd.spotPrice(this.cfg.pairContract, assetsOf(this.cfg));
+      spot = await this.lcd.spotPrice(this.market.pairContract, this.market.assets);
     } catch (err) {
       this.log.warn({ err: (err as Error).message }, 'pool query failed');
       return;

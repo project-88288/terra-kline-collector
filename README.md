@@ -2,13 +2,21 @@
 
 Collects OPZA/LUNA swaps on Terra 2.0 (`phoenix-1`), builds 1‑minute OHLCV candles, stores them in MySQL and re‑publishes them **in Binance kline format**, so existing consumers can treat `OPZALUNA` like any Binance symbol.
 
+Symbols:
+
+| Symbol | Price | Source |
+|---|---|---|
+| `OPZALUNA` | LUNA per OPZA | always from chain: OPZA/LUNA pair swaps |
+| `LUNAUSDT` | USDT per LUNA | always from Binance: spot `LUNAUSDT` 1m klines |
+| `OPZAUSDT` | USDT per OPZA | always derived: `OPZALUNA` × `LUNAUSDT`, see [OPZAUSDT](#opzausdt-derived) |
+
 Intervals: `1m` `3m` `5m` `15m` `1h` `4h` `1d` `1w`. Only 1m candles are stored; the others are rolled up from them (in SQL for REST, incrementally from the live 1m stream for WebSocket). Buckets are UTC‑aligned and weeks open Monday 00:00 UTC, as on Binance.
 
 | Interface | Path | Binance equivalent |
 |---|---|---|
-| WebSocket (raw) | `ws://host:8080/ws/opzaluna@kline_<interval>` | `wss://stream.binance.com/ws/<sym>@kline_<interval>` |
-| WebSocket (combined) | `ws://host:8080/stream?streams=opzaluna@kline_1m/opzaluna@kline_1h` | `/stream?streams=...` (`{stream,data}` wrapper) |
-| REST | `GET /api/v3/klines?symbol=OPZALUNA&interval=<interval>&startTime&endTime&limit` | `/api/v3/klines` |
+| WebSocket (raw) | `ws://host:8080/ws/<symbol>@kline_<interval>` (symbol in lower case) | `wss://stream.binance.com/ws/<sym>@kline_<interval>` |
+| WebSocket (combined) | `ws://host:8080/stream?streams=opzaluna@kline_1m/opzausdt@kline_1h` | `/stream?streams=...` (`{stream,data}` wrapper) |
+| REST | `GET /api/v3/klines?symbol=<SYMBOL>&interval=<interval>&startTime&endTime&limit` | `/api/v3/klines` |
 | REST | `GET /api/v3/ping`, `GET /api/v3/time` | same |
 | Health | `GET /health` (200 ok / 503 degraded) | – |
 
@@ -16,7 +24,7 @@ For most consumers the only change is the base URL (`wss://stream.binance.com:94
 
 ### Addresses per interval
 
-On the machine running the collector (replace `localhost` with its IP from elsewhere). `limit` is up to 1000; the values below cover a convenient window.
+On the machine running the collector (replace `localhost` with its IP from elsewhere). `limit` is up to 1000; the values below cover a convenient window. The table shows `OPZALUNA`; for the other symbols swap `symbol=OPZALUNA` / `opzaluna@` for `OPZAUSDT` / `opzausdt@` or `LUNAUSDT` / `lunausdt@` (see below).
 
 | Interval | REST (open in a browser) | Window | WebSocket stream |
 |---|---|---|---|
@@ -28,6 +36,19 @@ On the machine running the collector (replace `localhost` with its IP from elsew
 | 4h | http://localhost:8080/api/v3/klines?symbol=OPZALUNA&interval=4h&limit=42 | last 7 days | `ws://localhost:8080/ws/opzaluna@kline_4h` |
 | 1d | http://localhost:8080/api/v3/klines?symbol=OPZALUNA&interval=1d&limit=30 | last 30 days | `ws://localhost:8080/ws/opzaluna@kline_1d` |
 | 1w | http://localhost:8080/api/v3/klines?symbol=OPZALUNA&interval=1w&limit=12 | last 12 weeks | `ws://localhost:8080/ws/opzaluna@kline_1w` |
+
+OPZAUSDT:
+
+| Interval | REST | WebSocket stream |
+|---|---|---|
+| 1m | http://localhost:8080/api/v3/klines?symbol=OPZAUSDT&interval=1m&limit=60 | `ws://localhost:8080/ws/opzausdt@kline_1m` |
+| 3m | http://localhost:8080/api/v3/klines?symbol=OPZAUSDT&interval=3m&limit=480 | `ws://localhost:8080/ws/opzausdt@kline_3m` |
+| 5m | http://localhost:8080/api/v3/klines?symbol=OPZAUSDT&interval=5m&limit=288 | `ws://localhost:8080/ws/opzausdt@kline_5m` |
+| 15m | http://localhost:8080/api/v3/klines?symbol=OPZAUSDT&interval=15m&limit=96 | `ws://localhost:8080/ws/opzausdt@kline_15m` |
+| 1h | http://localhost:8080/api/v3/klines?symbol=OPZAUSDT&interval=1h&limit=24 | `ws://localhost:8080/ws/opzausdt@kline_1h` |
+| 4h | http://localhost:8080/api/v3/klines?symbol=OPZAUSDT&interval=4h&limit=42 | `ws://localhost:8080/ws/opzausdt@kline_4h` |
+| 1d | http://localhost:8080/api/v3/klines?symbol=OPZAUSDT&interval=1d&limit=30 | `ws://localhost:8080/ws/opzausdt@kline_1d` |
+| 1w | http://localhost:8080/api/v3/klines?symbol=OPZAUSDT&interval=1w&limit=12 | `ws://localhost:8080/ws/opzausdt@kline_1w` |
 
 Add `&startTime=<ms>&endTime=<ms>` (epoch milliseconds) for a specific range. Browsers can't open `ws://` addresses directly; use e.g. `npx wscat -c ws://localhost:8080/ws/opzaluna@kline_1h`. Health: http://localhost:8080/health
 
@@ -54,6 +75,19 @@ Tendermint RPC /websocket ──► Tx events (wasm._contract_address = pair, ac
 * **Restarts**: `last_height` is persisted in `collector_state`; on start, missed minutes are rebuilt, the current minute is replayed from `raw_swaps`, then the block gap is backfilled.
 * **No floats**: all amounts are parsed from integer strings into `decimal.js` (80 significant digits); MySQL `DECIMAL` values are read back as strings. Output strings use `PRICE_PRECISION` / `QTY_PRECISION` decimals (default 8, like Binance) — raise `PRICE_PRECISION` if OPZA trades below 1e‑8 LUNA. The DB stores 18 decimals.
 
+### LUNAUSDT (Binance)
+
+Binance spot `LUNAUSDT` 1m klines are copied as they are (`GET /api/v3/klines`, polled every `POLL_INTERVAL_MS`; `BINANCE_REST_URLS` lists the endpoints, with failover). REST polling rather than Binance's kline WebSocket, because Binance pushes nothing in minutes without trades. Each poll asks from the oldest minute not yet final, so the minutes missed during an outage are filled by the next successful poll. A minute is final 2s after Binance's close time. On start, history since the last stored candle (at most `MAX_REBUILD_MINUTES`) is fetched. Binance REST rows carry no trade ids, so `f`/`L` are `-1`.
+
+### OPZAUSDT (derived)
+
+`OPZAUSDT` is computed minute by minute from the stored `OPZALUNA` and `LUNAUSDT` candles:
+
+* **OHLC are multiplied component‑wise** (`o = o₁·o₂`, `h = h₁·h₂`, `l = l₁·l₂`, `c = c₁·c₂`, as in TradingView symbol math), so high/low bound the cross price rather than trace it tick by tick;
+* volume (`v`, `V`), trade count and trade ids are OPZALUNA's; quote volumes (`q`, `Q`) are its LUNA amounts converted at the minute's LUNAUSDT VWAP (its close when LUNA did not trade on Binance);
+* a minute closes when both sources have closed it (≈10s after the minute, with the chain's grace period). If Binance has been silent for 2 minutes, minutes close with the last LUNA price and are recomputed when Binance delivers them; late OPZA swaps recompute it the same way;
+* output uses `DERIVED_PRICE_PRECISION` decimals (default 12), since OPZA trades around 1e‑5 USDT.
+
 ### Trade ids (`f` / `L`)
 `raw_swaps.id` (auto-increment) is the trade id. Swaps found later by backfill get higher ids than swaps seen live, so in a backfilled minute `f` can exceed `L`. If your consumers rely on `f ≤ L`, rebuild that range from a clean `raw_swaps` with the backfill script.
 
@@ -63,6 +97,7 @@ Everything comes from `.env` (see `.env.example`). Required: `OPZA_ASSET`, `PAIR
 
 * `OPZA_ASSET` must be exactly what appears in the pair's swap events / pool info (CW20 `terra1…` address or a native/tokenfactory denom).
 * The RPC node must index tx events (`tx_index` on) for the gap backfill and backfill script to work — most public RPCs do.
+* `BINANCE_REST_URLS` (default `https://api.binance.com,https://data-api.binance.vision`) and `DERIVED_PRICE_PRECISION` configure `LUNAUSDT` / `OPZAUSDT`. Binance must be reachable from the collector (api.binance.com is geo-blocked in some regions, e.g. the US).
 * `DEX` is informational: Astroport, Terraswap and White Whale all emit `offer_asset / ask_asset / offer_amount / return_amount` and answer `{"pool":{}}`.
 
 ## Database
@@ -93,7 +128,10 @@ docker compose exec terra-kline-collector node dist/scripts/backfill.js \
   --from 2026-10-01T00:00:00Z --to 2026-10-02T00:00:00Z
 # or by height
 docker compose exec terra-kline-collector node dist/scripts/backfill.js --from-height 15000000 --to-height 15010000
+# LUNAUSDT from Binance (time range only; default --symbol is OPZALUNA)
+docker compose exec terra-kline-collector node dist/scripts/backfill.js --symbol LUNAUSDT --from 2026-10-01T00:00:00Z
 ```
+Every backfill also recomputes `OPZAUSDT` over the range (`--symbol OPZAUSDT` does only that). Restart the collector afterwards if the backfill changed minutes it had already seen live. For OPZAUSDT history older than `MAX_REBUILD_MINUTES`, backfill `LUNAUSDT` over the same range as `OPZALUNA`.
 Times are mapped to block heights by binary search over block times. Safe to run while the collector is live (dedupe + recompute). Candles are rebuilt from the start of the range up to the last closed minute. Public RPCs prune old blocks — use an archive node for old ranges.
 
 ## Verify
@@ -109,6 +147,6 @@ docker compose exec mysql mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATA
 ## Tests
 
 ```bash
-npm test     # decimal/price math, event parsing, aggregation, empty minutes, rollover, grace, Binance format
+npm test     # decimal/price math, event parsing, aggregation, empty minutes, rollover, grace, Binance format, intervals, Binance klines, OPZAUSDT derivation
 ```
 # terra-kline-collector
