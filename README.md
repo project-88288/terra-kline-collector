@@ -14,6 +14,23 @@ Intervals: `1m` `3m` `5m` `15m` `1h` `4h` `1d` `1w`. Only 1m candles are stored;
 
 For most consumers the only change is the base URL (`wss://stream.binance.com:9443` → `ws://<host>:8080`, `https://api.binance.com` → `http://<host>:8080`).
 
+### Addresses per interval
+
+On the machine running the collector (replace `localhost` with its IP from elsewhere). `limit` is up to 1000; the values below cover a convenient window.
+
+| Interval | REST (open in a browser) | Window | WebSocket stream |
+|---|---|---|---|
+| 1m | http://localhost:8080/api/v3/klines?symbol=OPZALUNA&interval=1m&limit=60 | last hour | `ws://localhost:8080/ws/opzaluna@kline_1m` |
+| 3m | http://localhost:8080/api/v3/klines?symbol=OPZALUNA&interval=3m&limit=480 | last 24 hours | `ws://localhost:8080/ws/opzaluna@kline_3m` |
+| 5m | http://localhost:8080/api/v3/klines?symbol=OPZALUNA&interval=5m&limit=288 | last 24 hours | `ws://localhost:8080/ws/opzaluna@kline_5m` |
+| 15m | http://localhost:8080/api/v3/klines?symbol=OPZALUNA&interval=15m&limit=96 | last 24 hours | `ws://localhost:8080/ws/opzaluna@kline_15m` |
+| 1h | http://localhost:8080/api/v3/klines?symbol=OPZALUNA&interval=1h&limit=24 | last 24 hours | `ws://localhost:8080/ws/opzaluna@kline_1h` |
+| 4h | http://localhost:8080/api/v3/klines?symbol=OPZALUNA&interval=4h&limit=42 | last 7 days | `ws://localhost:8080/ws/opzaluna@kline_4h` |
+| 1d | http://localhost:8080/api/v3/klines?symbol=OPZALUNA&interval=1d&limit=30 | last 30 days | `ws://localhost:8080/ws/opzaluna@kline_1d` |
+| 1w | http://localhost:8080/api/v3/klines?symbol=OPZALUNA&interval=1w&limit=12 | last 12 weeks | `ws://localhost:8080/ws/opzaluna@kline_1w` |
+
+Add `&startTime=<ms>&endTime=<ms>` (epoch milliseconds) for a specific range. Browsers can't open `ws://` addresses directly; use e.g. `npx wscat -c ws://localhost:8080/ws/opzaluna@kline_1h`. Health: http://localhost:8080/health
+
 ## How it works
 
 ```
