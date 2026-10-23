@@ -114,6 +114,7 @@ export class BinanceSource extends EventEmitter {
     const candles = rows.map((r) => candleFromBinance(r, now, 'rebuild'));
     await this.repo.upsertCandles(candles);
     this.advance(candles, from);
+    this.lastPollAt = now; // the history fetch counts as the first poll for /health
     this.log.info(
       { from, candles: candles.length, currentOpen: this.currentOpen, lastPrice: this.lastPrice?.toString() },
       'binance history synced',
