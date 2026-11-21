@@ -1,5 +1,17 @@
 # terra-kline-collector
 
+## Quick install
+
+```bash
+git clone <repo-url> terra-kline-collector
+cd terra-kline-collector
+bash install.sh
+```
+
+Detects Docker Compose automatically; falls back to bare-metal Node.js + a local MySQL container. Handles `.env` setup, build, migrations, and startup in one step. Use `--yes` to skip all prompts.
+
+---
+
 Collects OPZA/LUNA swaps on Terra 2.0 (`phoenix-1`), builds 1‑minute OHLCV candles, stores them in MySQL and re‑publishes them **in Binance kline format**, so existing consumers can treat `OPZALUNA` like any Binance symbol.
 
 Symbols:
