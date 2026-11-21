@@ -127,7 +127,7 @@ if [ $USE_COMPOSE -eq 1 ]; then
   until $DOCKER_CMD exec mysql mysqladmin ping -h 127.0.0.1 -u root \
         "-p$(env_get MYSQL_ROOT_PASSWORD)" --silent &>/dev/null; do
     TRIES=$((TRIES+1))
-    [ $TRIES -ge 30 ] && die "MySQL did not become healthy after 60s"
+    [ $TRIES -ge 90 ] && die "MySQL did not become healthy after 180s"
     sleep 2
   done
   ok "MySQL healthy"
@@ -167,7 +167,7 @@ else
       until docker exec kline-mysql mysqladmin ping -h 127.0.0.1 \
             -u root "-p$(env_get MYSQL_ROOT_PASSWORD)" --silent &>/dev/null 2>&1; do
         TRIES=$((TRIES+1))
-        [ $TRIES -ge 30 ] && die "MySQL did not start after 60s"
+        [ $TRIES -ge 90 ] && die "MySQL did not start after 180s"
         sleep 2
       done
       ok "MySQL ready"
@@ -199,7 +199,7 @@ info "Waiting for /health to respond …"
 TRIES=0
 until curl -sf "http://${HOST}:${HTTP_PORT}/health" &>/dev/null; do
   TRIES=$((TRIES+1))
-  [ $TRIES -ge 30 ] && die "/health did not respond after 60s — check logs"
+  [ $TRIES -ge 60 ] && die "/health did not respond after 120s — check logs"
   sleep 2
 done
 
