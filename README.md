@@ -148,6 +148,15 @@ Without Docker:
 npm ci && npm run build && npm start
 ```
 
+### Linux service (no Docker, existing MySQL)
+
+```bash
+cp .env.example .env            # set MYSQL_HOST to your server (not "mysql"), credentials, contracts, endpoints
+sudo ./scripts/install-linux.sh
+```
+
+Installs Node.js 20 if needed, copies and builds the project into `/opt/terra-kline-collector` (with `.env`, mode 600), runs the migrations, backfills 100 days of `LUNAUSDT` from Binance and then 100 days of `OPZALUNA` from chain (both recompute `OPZAUSDT`), and installs, enables and starts the `terra-kline-collector` systemd service (`journalctl -u terra-kline-collector -f`). Options: `--luna-days N`, `--opza-days N`, `--skip-backfill`, `--env FILE`, `--install-dir DIR`, and `--create-db` to create the database and user with `MYSQL_ROOT_USER` / `MYSQL_ROOT_PASSWORD` from `.env`. 100 days of chain history is ~1.4M blocks: it takes a while and needs an RPC that still serves those blocks. Re-run the script to update; it stops the service, rebuilds, migrates, backfills (deduplicated) and restarts.
+
 ## Backfill a date range
 
 ```bash
