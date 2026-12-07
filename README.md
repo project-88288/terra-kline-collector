@@ -10,6 +10,13 @@ bash install.sh
 
 Detects Docker Compose automatically; falls back to bare-metal Node.js + a local MySQL container. Handles `.env` setup, build, migrations, and startup in one step. Use `--yes` to skip all prompts.
 
+Two installers, pick by where MySQL lives and how you want it to run:
+
+| Script | Use when | Does |
+|---|---|---|
+| [`install.sh`](install.sh) | trying it out, or Docker on the host | interactive; Docker Compose, or Node.js + a local MySQL container; build, migrate, start |
+| [`scripts/install-linux.sh`](scripts/install-linux.sh) | a Linux server with an existing MySQL | `sudo`; installs Node.js 20, migrates, backfills 100 days of LUNAUSDT and OPZALUNA, runs as a systemd service — see [Linux service](#linux-service-no-docker-existing-mysql) |
+
 ---
 
 Collects OPZA/LUNA swaps on Terra 2.0 (`phoenix-1`), builds 1‑minute OHLCV candles, stores them in MySQL and re‑publishes them **in Binance kline format**, so existing consumers can treat `OPZALUNA` like any Binance symbol.
