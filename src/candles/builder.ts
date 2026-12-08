@@ -53,6 +53,18 @@ export class LiveCandleBuilder {
     return { finalized, updated: cloneCandle(this.current), late: false };
   }
 
+  /**
+   * Rebuild the open candle from all of its trades (chain order), e.g. after
+   * a gap backfill stored swaps that precede ones already applied live.
+   */
+  replayCurrent(trades: AggTrade[]): Candle | null {
+    if (!this.current) return null;
+    const open = this.current.openTime;
+    this.current = emptyCandle(open, this.lastClose ?? this.current.open);
+    for (const t of trades) if (floorMinute(t.timeMs) === open) applyTrade(this.current, t);
+    return cloneCandle(this.current);
+  }
+
   /** Close every minute whose grace period has elapsed. */
   tick(nowMs: number): Candle[] {
     if (!this.current) return [];

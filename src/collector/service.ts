@@ -13,6 +13,19 @@ import type { Logger } from '../util/logger';
 import { MINUTE_MS, floorMinute, parseChainTime } from '../util/time';
 import { rebuildRange, scanSwaps, sortSwaps, toAgg, txHashFromBytes } from './history';
 
+/** Longest a live tx waits on the queue for its block time before using its arrival time. */
+const BLOCK_TIME_WAIT_MS = 2_000;
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`timed out after ${ms}ms`)), ms);
+    p.then(
+      (v) => { clearTimeout(t); resolve(v); },
+      (e) => { clearTimeout(t); reject(e); },
+    );
+  });
+}
+
 export interface CollectorHealth {
   lastBlockHeight: number;
   lastBlockTime: number | null;
@@ -21,6 +34,7 @@ export interface CollectorHealth {
   currentCandleOpenTime: number | null;
   ws: { connected: boolean; endpoint: string };
   pendingGaps: number;
+  unsavedCandles: number;
   startedAt: number;
 }
 
@@ -45,6 +59,9 @@ export class Collector extends EventEmitter {
   private lastSpot: Decimal | null = null;
   private pendingGaps: Array<{ from: number; to: number }> = [];
   private lastGapRetry = 0;
+  private backfillsRunning = 0;
+  /** Candles whose DB write failed; retried on the next write or tick (latest per minute wins). */
+  private readonly unsaved = new Map<number, Candle>();
   private readonly startedAt = Date.now();
 
   constructor(
@@ -110,7 +127,7 @@ export class Collector extends EventEmitter {
     this.ws.stop();
     await this.enqueue(async () => {
       const snap = this.builder.snapshot();
-      if (snap) await this.repo.upsertCandle(snap); // flush in-progress candle
+      await this.persist(snap ? [snap] : []); // flush in-progress candle and failed writes
       await this.saveHeight();
     });
     this.log.info('collector stopped, current candle flushed');
@@ -124,7 +141,8 @@ export class Collector extends EventEmitter {
       lastSpotPrice: this.lastSpot?.toFixed(18) ?? null,
       currentCandleOpenTime: this.builder.current?.openTime ?? null,
       ws: { connected: this.ws.connected, endpoint: this.ws.endpoint },
-      pendingGaps: this.pendingGaps.length,
+      pendingGaps: this.pendingGaps.length + this.backfillsRunning,
+      unsavedCandles: this.unsaved.size,
       startedAt: this.startedAt,
     };
   }
@@ -154,9 +172,14 @@ export class Collector extends EventEmitter {
       if (txr.result?.code) return; // failed tx, no state change
       const hash: string = res.events?.['tx.hash']?.[0] ?? txHashFromBytes(txr.tx);
       const events: AbciEvent[] = txr.result?.events ?? [];
+      // Look the block time up now, outside the queue, and never let a slow RPC
+      // hold the queue (and so the minute closes) for long: the tx arrived
+      // within about a block of its block time.
+      const arrivedAt = Date.now();
+      const blockTime = withTimeout(this.rpc.blockTime(height), BLOCK_TIME_WAIT_MS);
       void this.enqueue(async () => {
         await this.checkGap(height);
-        const timeMs = await this.rpc.blockTime(height).catch(() => Date.now());
+        const timeMs = await blockTime.catch(() => arrivedAt);
         const swaps = parseSwaps(events, { txHash: hash, height, timeMs }, this.market.pairContract, this.market.assets, this.cfg.attrEncoding);
         this.markHeight(height, timeMs);
         if (swaps.length) await this.handleSwaps(swaps);
@@ -182,37 +205,93 @@ export class Collector extends EventEmitter {
       this.log.warn({ from, to, max: this.cfg.maxGapBlocks }, 'gap larger than MAX_GAP_BLOCKS; older part skipped (use the backfill script)');
       from = to - this.cfg.maxGapBlocks + 1;
     }
-    await this.backfillGap(from, to);
+    void this.backfillGap(from, to);
   }
 
+  /**
+   * Scan the gap with tx_search in the background: a large gap takes minutes,
+   * and running it on the queue would stop every minute from closing (the
+   * chart freezes) until it is done. Only storing the result is queued.
+   */
   private async backfillGap(from: number, to: number): Promise<void> {
+    this.backfillsRunning++;
     this.log.info({ from, to }, 'backfilling missed blocks');
     try {
       const swaps = await scanSwaps(this.rpc, this.cfg, this.market, from, to, this.log);
-      await this.handleSwaps(swaps);
+      await this.enqueue(() => this.handleBackfilledSwaps(swaps));
       this.log.info({ from, to, swaps: swaps.length }, 'gap backfill done');
     } catch (err) {
       // Live processing continues; the range is retried from the tick loop.
       this.log.error({ err: (err as Error).message, from, to }, 'gap backfill failed; will retry');
       this.pendingGaps.push({ from, to });
+    } finally {
+      this.backfillsRunning--;
     }
   }
 
-  private async retryPendingGap(): Promise<void> {
-    if (!this.pendingGaps.length || Date.now() - this.lastGapRetry < 30_000) return;
+  private retryPendingGap(): void {
+    if (!this.pendingGaps.length || this.backfillsRunning > 0 || Date.now() - this.lastGapRetry < 30_000) return;
     this.lastGapRetry = Date.now();
     const gap = this.pendingGaps.shift()!;
-    await this.backfillGap(gap.from, gap.to);
+    void this.backfillGap(gap.from, gap.to);
   }
 
-  /** Persist + aggregate swaps (chain order). Late swaps trigger a rebuild of closed minutes. */
-  private async handleSwaps(input: Swap[]): Promise<void> {
-    let lateFrom: number | null = null;
+  /** Store new swaps in chain order; returns the ones not seen before, with their trade ids. */
+  private async insertNew(input: Swap[]): Promise<Swap[]> {
+    const out: Swap[] = [];
     for (const s of sortSwaps(input)) {
       const id = await this.repo.insertSwap(s);
       if (id === null) continue; // duplicate (tx_hash, msg_index)
       s.tradeId = id;
       this.lastTradeTime = Math.max(this.lastTradeTime ?? 0, s.timeMs);
+      out.push(s);
+    }
+    return out;
+  }
+
+  /**
+   * Backfilled swaps precede live swaps already applied, so they cannot be
+   * folded into the open candle in arrival order: closed minutes are rebuilt
+   * from raw_swaps and the open minute is replayed from them.
+   */
+  private async handleBackfilledSwaps(input: Swap[]): Promise<void> {
+    if (!this.builder.current) return this.applyLive(await this.insertNew(input));
+    await this.publishFinal(this.builder.tick(Date.now()));
+    const swaps = await this.insertNew(input);
+    if (!swaps.length) return;
+    const open = this.builder.current!.openTime;
+    const first = floorMinute(swaps[0].timeMs);
+    if (first < open) {
+      this.log.warn({ from: first, to: open }, 'backfilled swaps: rebuilding closed candles in DB');
+      await this.rebuildClosed(first, open);
+    }
+    if (swaps.some((s) => floorMinute(s.timeMs) <= open)) {
+      await this.publishUpdate(this.builder.replayCurrent(await this.repo.swapsInRange(open, open + MINUTE_MS)));
+    }
+    // swaps of minutes after the open one (inside the close grace period)
+    await this.applyLive(swaps.filter((s) => floorMinute(s.timeMs) > open));
+  }
+
+  /** Recompute closed minutes [from, open) in the DB and carry the new close into the open candle. */
+  private async rebuildClosed(from: number, open: number): Promise<void> {
+    for (const t of this.unsaved.keys()) if (t >= from && t < open) this.unsaved.delete(t);
+    const last = await rebuildRange(this.repo, from, open);
+    this.emit('rebuilt', from);
+    if (last) {
+      this.builder.resetPrevClose(last);
+      await this.publishUpdate(this.builder.snapshot());
+    }
+  }
+
+  /** Persist + aggregate swaps (chain order). Late swaps trigger a rebuild of closed minutes. */
+  private async handleSwaps(input: Swap[]): Promise<void> {
+    await this.applyLive(await this.insertNew(input));
+  }
+
+  /** Fold stored swaps (chain order, after everything applied so far) into the live candles. */
+  private async applyLive(swaps: Swap[]): Promise<void> {
+    let lateFrom: number | null = null;
+    for (const s of swaps) {
       const r = this.builder.addTrade(toAgg(s));
       if (r.late) {
         const m = floorMinute(s.timeMs);
@@ -224,12 +303,7 @@ export class Collector extends EventEmitter {
     }
     if (lateFrom !== null && this.builder.current) {
       this.log.warn({ from: lateFrom, to: this.builder.current.openTime }, 'late swaps: rebuilding closed candles in DB');
-      const last = await rebuildRange(this.repo, lateFrom, this.builder.current.openTime);
-      this.emit('rebuilt', lateFrom);
-      if (last) {
-        this.builder.resetPrevClose(last);
-        await this.publishUpdate(this.builder.snapshot());
-      }
+      await this.rebuildClosed(lateFrom, this.builder.current.openTime);
     }
   }
 
@@ -239,8 +313,9 @@ export class Collector extends EventEmitter {
     void this.enqueue(async () => {
       this.tickQueued = false;
       await this.publishFinal(this.builder.tick(Date.now()));
+      if (this.unsaved.size) await this.persist([]);
       await this.saveHeight();
-      await this.retryPendingGap();
+      this.retryPendingGap();
     });
   }
 
@@ -272,15 +347,32 @@ export class Collector extends EventEmitter {
     }
   }
 
+  /**
+   * Write candles, plus any whose earlier write failed. A failed write must
+   * not drop the minute: the builder has already moved past it, so it would
+   * be missing from REST (and from the WS stream) until the next restart.
+   */
+  private async persist(candles: Candle[]): Promise<void> {
+    for (const c of candles) this.unsaved.set(c.openTime, c);
+    if (!this.unsaved.size) return;
+    const batch = [...this.unsaved.values()].sort((a, b) => a.openTime - b.openTime);
+    try {
+      await this.repo.upsertCandles(batch);
+      for (const c of batch) if (this.unsaved.get(c.openTime) === c) this.unsaved.delete(c.openTime);
+    } catch (err) {
+      this.log.error({ err: (err as Error).message, pending: this.unsaved.size }, 'candle write failed; will retry');
+    }
+  }
+
   private async publishFinal(candles: Candle[]): Promise<void> {
     if (!candles.length) return;
-    await this.repo.upsertCandles(candles);
+    await this.persist(candles);
     for (const c of candles) this.emit('kline', c);
   }
 
   private async publishUpdate(c: Candle | null): Promise<void> {
     if (!c) return;
-    await this.repo.upsertCandle(c);
+    await this.persist([c]);
     this.emit('kline', c);
   }
 }

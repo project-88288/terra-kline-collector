@@ -147,3 +147,25 @@ describe('Binance format', () => {
     ]);
   });
 });
+
+describe('LiveCandleBuilder.replayCurrent', () => {
+  it('rebuilds the open candle in chain order when earlier swaps arrive after later ones', () => {
+    nextId = 500;
+    const b = new LiveCandleBuilder(10_000);
+    b.seed(new Decimal('1'), T0 + 10_000 + 5_000);
+    const early = tr(T0 + 1_000, '2', '10', true); // found later by gap backfill
+    const late = tr(T0 + 30_000, '3', '5', false); // seen live first
+    b.addTrade(late);
+    const c = b.replayCurrent([early, late])!;
+    expect(c.openTime).toBe(T0);
+    expect(c.open.toString()).toBe('2');
+    expect(c.close.toString()).toBe('3');
+    expect(c.trades).toBe(2);
+    expect(c.volume.toString()).toBe('15');
+    // the minute still closes on time afterwards
+    const closed = b.tick(T0 + M + 10_000);
+    expect(closed).toHaveLength(1);
+    expect(closed[0].close.toString()).toBe('3');
+    expect(b.current?.openTime).toBe(T0 + M);
+  });
+});
