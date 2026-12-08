@@ -206,6 +206,28 @@ docker compose exec mysql mysql -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATA
   -e "SELECT open_time, open, high, low, close, volume, trades, is_final, source FROM klines ORDER BY open_time DESC LIMIT 5;"
 ```
 
+### Chain price
+
+Two scripts read the OPZA/LUNA pool on chain directly, independent of the collector. Both take `PAIR_CONTRACT`, `OPZA_ASSET`, `OPZA_DECIMALS` and `LCD_URLS` from `.env` (`--env FILE` for another), try each LCD in turn, and need only bash, curl and awk.
+
+[`scripts/chain-price.sh`](scripts/chain-price.sh) prints the current price from the pool reserves (LUNA reserve ÷ OPZA reserve), the reserves, and OPZAUSDT using Binance's spot LUNAUSDT:
+
+```bash
+./scripts/chain-price.sh             # price, reserves, OPZAUSDT
+./scripts/chain-price.sh --raw       # only the price in LUNA per OPZA, e.g. 0.0004028096
+./scripts/chain-price.sh --no-usdt   # skip the Binance lookup
+```
+
+[`scripts/compare-price.sh`](scripts/compare-price.sh) checks the collector's latest `OPZALUNA` 1m close against that price:
+
+```bash
+./scripts/compare-price.sh                                # collector at localhost:$HTTP_PORT
+./scripts/compare-price.sh --url http://<host>:8080       # collector elsewhere
+./scripts/compare-price.sh --tolerance 0.5                # allowed difference in % (default 1)
+```
+
+It exits 0 within tolerance, 1 above it, and 2 if either price can't be read, so it can run from cron or a monitor. The candle closes at the last swap's price, which equals the pool ratio right after that swap: a difference means liquidity was added or removed since, or the collector is behind (the script says which when the latest candle is over 3 minutes old).
+
 ## Tests
 
 ```bash
