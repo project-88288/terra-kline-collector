@@ -146,7 +146,7 @@ Everything comes from `.env` (see `.env.example`). Required: `OPZA_ASSET`, `PAIR
 
 ## Database
 
-`migrations/001_init.sql` creates `klines` (your schema), `raw_swaps` (unique `tx_hash, msg_index`) and `collector_state`. Migrations run automatically on start (tracked in `schema_migrations`), or with `npm run migrate`.
+`migrations/001_init.sql` creates `klines` (your schema), `raw_swaps` (unique `tx_hash, msg_index`) and `collector_state`. Migrations run automatically on start (tracked in `schema_migrations`), or with `npm run migrate` (`./scripts/migrate.sh` builds first, then migrates; `--no-build` skips the build).
 
 `source` column: `live` = built by the live builder, `rebuild` = recomputed from `raw_swaps` (startup, late swaps, backfill).
 
