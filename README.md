@@ -175,6 +175,20 @@ npm run migrate
 # then restart the collector (or the systemd service) so it runs the new build
 ```
 
+Or let a script build first. Each runs `npm ci` if `node_modules` is missing, then `npm run build`, then its command; `--no-build` skips the build, `--help` shows the options:
+
+| Script | Runs | Example |
+|---|---|---|
+| [`scripts/migrate.sh`](scripts/migrate.sh) | the migrations (`dist/db/migrate.js`) | `./scripts/migrate.sh` |
+| [`scripts/backfill.sh`](scripts/backfill.sh) | the [backfill](#backfill-a-date-range), passing every argument through | `./scripts/backfill.sh --from 2026-12-01T00:00:00Z` |
+| [`scripts/align.sh`](scripts/align.sh) | the [aligner](#alignment-all-three-symbols-every-interval), passing every argument through | `./scripts/align.sh --check` |
+
+```bash
+git pull
+./scripts/migrate.sh
+# then restart the collector (or the systemd service) so it runs the new build
+```
+
 With Docker, `docker compose up -d --build` rebuilds the image. The `*:dev` scripts (`npm run align:dev`, `npm run backfill:dev`) run the TypeScript source with `tsx` and need no build.
 
 ### Linux service (no Docker, existing MySQL)
