@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { Decimal } from '../src/util/decimal';
-import { type AggTrade, applyTrade, buildCandles, emptyCandle } from '../src/candles/aggregator';
+import { type AggTrade, type Candle, applyTrade, buildCandles, emptyCandle } from '../src/candles/aggregator';
+import { rebuildRange } from '../src/collector/history';
+import type { Repo } from '../src/db/repo';
 import { LiveCandleBuilder } from '../src/candles/builder';
 import { toBinanceRest, toBinanceWs } from '../src/candles/format';
 import { floorMinute } from '../src/util/time';
@@ -167,5 +169,34 @@ describe('LiveCandleBuilder.replayCurrent', () => {
     expect(closed).toHaveLength(1);
     expect(closed[0].close.toString()).toBe('3');
     expect(b.current?.openTime).toBe(T0 + M);
+  });
+});
+
+describe('rebuildRange seed', () => {
+  const fakeRepo = (prev: Decimal | null, trades: AggTrade[]) => {
+    const stored: Candle[] = [];
+    const repo = {
+      candleBefore: async () => (prev ? emptyCandle(T0 - M, prev) : null),
+      swapsInRange: async () => trades,
+      upsertCandles: async (c: Candle[]) => void stored.push(...c),
+    } as unknown as Repo;
+    return { repo, stored };
+  };
+
+  it('fills the minutes before the first swap from the seed price', async () => {
+    const { repo, stored } = fakeRepo(null, [tr(T0 + 2 * M + 5, '3', '1', true)]);
+    const last = await rebuildRange(repo, T0, T0 + 4 * M, new Decimal('2'));
+    expect(stored.map((c) => c.close.toString())).toEqual(['2', '2', '3', '3']);
+    expect(last?.toString()).toBe('3');
+  });
+
+  it('skips them without a seed, and prefers a stored earlier candle over the seed', async () => {
+    const none = fakeRepo(null, [tr(T0 + 2 * M + 5, '3', '1', true)]);
+    await rebuildRange(none.repo, T0, T0 + 4 * M);
+    expect(none.stored.map((c) => c.openTime)).toEqual([T0 + 2 * M, T0 + 3 * M]);
+
+    const prev = fakeRepo(new Decimal('1'), []);
+    await rebuildRange(prev.repo, T0, T0 + 2 * M, new Decimal('2'));
+    expect(prev.stored.map((c) => c.close.toString())).toEqual(['1', '1']);
   });
 });

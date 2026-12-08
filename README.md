@@ -192,9 +192,72 @@ docker compose exec terra-kline-collector node dist/scripts/backfill.js \
 docker compose exec terra-kline-collector node dist/scripts/backfill.js --from-height 15000000 --to-height 15010000
 # LUNAUSDT from Binance (time range only; default --symbol is OPZALUNA)
 docker compose exec terra-kline-collector node dist/scripts/backfill.js --symbol LUNAUSDT --from 2026-10-01T00:00:00Z
+# older OPZALUNA history: scan with an archive node instead of RPC_URLS / LCD_URLS
+docker compose exec terra-kline-collector node dist/scripts/backfill.js --from 2026-01-01T00:00:00Z \
+  --rpc-urls https://archive-rpc.example --lcd-urls https://archive-lcd.example
 ```
 Every backfill also recomputes `OPZAUSDT` over the range (`--symbol OPZAUSDT` does only that). Restart the collector afterwards if the backfill changed minutes it had already seen live. For OPZAUSDT history older than `MAX_REBUILD_MINUTES`, backfill `LUNAUSDT` over the same range as `OPZALUNA`.
 Times are mapped to block heights by binary search over block times. Safe to run while the collector is live (dedupe + recompute). Candles are rebuilt from the start of the range up to the last closed minute. Public RPCs prune old blocks — use an archive node for old ranges.
+
+The OPZALUNA scan runs only on the `RPC_URLS` endpoints that answer a block-range `tx_search`; the others are logged and left out (publicnode refuses range queries, and its backends disagree on how much history they keep). If the range starts before the oldest block that endpoint serves, the backfill starts at that block and warns (`RPC does not serve blocks that old`); pass `--rpc-urls` with an archive node to go further back. When no candle precedes the range, the opening price is read from the pool reserves (`LCD_URLS`) at the block before the first swap in the range, so the quiet minutes up to that swap are filled; if the LCD has pruned that state, it warns and candles start at the first swap.
+
+### Backfill flow
+
+Candles are backfilled in two places: by the backfill script ([`src/scripts/backfill.ts`](src/scripts/backfill.ts)) when you run it, and by the live collector ([`src/collector/service.ts`](src/collector/service.ts)) on its own after a restart or reconnect. In both, swaps are de-duplicated on `(tx_hash, msg_index)` and candles are rebuilt from `raw_swaps` and upserted, never patched.
+
+**Backfill script**
+
+```
+backfill.js [--symbol S] --from <iso|ms> [--to <iso|ms>]  |  --from-height N [--to-height M]
+        │
+        ▼
+ validate symbol ∈ {OPZALUNA, LUNAUSDT, OPZAUSDT}, run migrations
+ rebuildTo = floorMinute(now − CANDLE_CLOSE_GRACE_MS)    exclusive end, never the live minute
+        │
+        ├── OPZALUNA ─► keep the RPC_URLS (or --rpc-urls) that answer a range tx_search
+        │               heights given? no  → binary search block times for from/to;
+        │               │                    start older than the node's oldest block
+        │               │                    → start there and warn
+        │               │              yes → to = latest height if omitted
+        │               ├─ scanSwaps: tx_search on the pair in 10k-block chunks,
+        │               │    skip failed txs, parse swaps, sort by (height, msg_index)
+        │               ├─ insert into raw_swaps (duplicates ignored)
+        │               ├─ no candle before the range? → opening price = pool reserves (LCD)
+        │               │    at the block before the first swap in the range
+        │               └─ rebuildRange(from, rebuildTo): previous close + swaps → upsert candles
+        │
+        ├── LUNAUSDT ─► Binance 1m klines for [from, rebuildTo) → upsert candles
+        │
+        ├── OPZAUSDT ─► (nothing extra)
+        │
+        ▼  always
+ recompute OPZAUSDT = OPZALUNA × LUNAUSDT over [from, rebuildTo)
+```
+
+**Live collector (gap backfill)**
+
+```
+start
+ ├─ rebuild candles from latest stored candle (at most MAX_REBUILD_MINUTES back) to now
+ ├─ open the current minute, replay its stored swaps
+ └─ connect WebSocket ── on every (re)connect: gap check pending
+        │
+        ▼  first block or tx event after the (re)connect
+ gap = last processed height + 1 … first live height − 1
+   larger than MAX_GAP_BLOCKS? → keep only the newest MAX_GAP_BLOCKS
+                                 (run the backfill script for the rest)
+        │
+        ▼  in the background, so minutes keep closing
+ scanSwaps(gap)
+   ├─ failed → queued for retry every 30s from the tick loop
+   └─ ok     → on the collector queue:
+                 close any minutes that are due
+                 insert swaps (duplicates ignored)
+                 swaps before the open minute → rebuild those closed minutes,
+                                                carry the new close into the open candle
+                 swaps in the open minute     → replay the open minute from raw_swaps
+                 swaps after the open minute  → apply as live trades
+```
 
 ## Verify
 

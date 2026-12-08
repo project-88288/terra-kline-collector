@@ -66,3 +66,38 @@ describe('RpcClient.blockTime', () => {
     expect(await rpc.blockTime(777)).toBe(T0 + 776 * BLOCK_MS);
   });
 });
+
+describe('RpcClient.txsForContract', () => {
+  it('fails over to the next endpoint when a node refuses the range query', async () => {
+    const seen: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (url: string) => {
+      seen.push(url);
+      const body = url.includes('refuses')
+        ? { jsonrpc: '2.0', id: 1, error: { code: -32701, message: 'please specify tx.height event with strict equality' } }
+        : { jsonrpc: '2.0', id: 1, result: { txs: [{ hash: 'A', height: '5', index: 0, tx_result: { code: 0, events: [] } }], total_count: '1' } };
+      return new Response(JSON.stringify(body));
+    }) as typeof fetch;
+    try {
+      const rpc = new RpcClient(['http://refuses', 'http://serves'], 1_000, createLogger('silent'));
+      const txs = [];
+      for await (const tx of rpc.txsForContract('terra1pair', 1, 10)) txs.push(tx);
+      expect(txs.map((t) => t.hash)).toEqual(['A']);
+      expect(seen).toEqual(['http://refuses', 'http://serves']);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it('still reports block errors as BlockUnavailableError (no failover for block queries)', async () => {
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32603, message: 'height 5 is not available' } }))) as typeof fetch;
+    try {
+      const rpc = new RpcClient(['http://a'], 1_000, createLogger('silent'));
+      await expect(rpc.blockTime(5)).rejects.toBeInstanceOf(BlockUnavailableError);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});

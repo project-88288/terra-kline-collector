@@ -57,12 +57,19 @@ export async function scanSwaps(
 /**
  * Recompute final candles for [fromOpen, toOpenExclusive) from raw_swaps and
  * upsert them. Returns the close of the last candle (or the previous close).
+ * `seedClose` is the price before the range, used only when no earlier candle
+ * is stored; without either, minutes before the first swap are skipped.
  */
-export async function rebuildRange(repo: Repo, fromOpen: number, toOpenExclusive: number): Promise<Decimal | null> {
-  const prev = await repo.candleBefore(fromOpen);
-  if (toOpenExclusive <= fromOpen) return prev?.close ?? null;
+export async function rebuildRange(
+  repo: Repo,
+  fromOpen: number,
+  toOpenExclusive: number,
+  seedClose: Decimal | null = null,
+): Promise<Decimal | null> {
+  const prevClose = (await repo.candleBefore(fromOpen))?.close ?? seedClose;
+  if (toOpenExclusive <= fromOpen) return prevClose;
   const trades = await repo.swapsInRange(fromOpen, toOpenExclusive);
-  const candles = buildCandles(trades, fromOpen, toOpenExclusive, prev?.close ?? null, 'rebuild');
+  const candles = buildCandles(trades, fromOpen, toOpenExclusive, prevClose, 'rebuild');
   await repo.upsertCandles(candles);
-  return candles.length ? candles[candles.length - 1].close : (prev?.close ?? null);
+  return candles.length ? candles[candles.length - 1].close : prevClose;
 }

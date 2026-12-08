@@ -20,7 +20,11 @@ export class FailoverHttp {
     return this.urls[this.idx];
   }
 
-  async request<T>(path: string, init?: RequestInit): Promise<T> {
+  /**
+   * `reject` may turn a parsed answer into a failure (return the reason) so the
+   * next endpoint is tried, e.g. a node that refuses a query the others serve.
+   */
+  async request<T>(path: string, init?: RequestInit, reject?: (json: T) => string | null): Promise<T> {
     let lastErr: unknown;
     for (let i = 0; i < this.urls.length; i++) {
       const at = (this.idx + i) % this.urls.length;
@@ -30,6 +34,8 @@ export class FailoverHttp {
         const text = await res.text();
         if (!res.ok) throw new Error(`HTTP ${res.status}: ${text.slice(0, 300)}`);
         const json = JSON.parse(text) as T;
+        const refused = reject?.(json);
+        if (refused) throw new Error(refused);
         if (at !== this.idx) {
           this.log.warn({ endpoint: base, previous: this.urls[this.idx] }, `${this.name}: switched endpoint`);
           this.idx = at;

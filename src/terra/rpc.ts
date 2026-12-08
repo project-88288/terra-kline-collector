@@ -31,13 +31,19 @@ export class RpcClient {
     this.http = new FailoverHttp('rpc', urls, timeoutMs, log);
   }
 
-  private async call<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+  /**
+   * With `failover`, a JSON-RPC error counts as an endpoint failure and the next
+   * endpoint is tried (some nodes, e.g. publicnode, refuse range tx_search
+   * queries the others serve). Without it the error is thrown as RpcError.
+   */
+  private async call<T>(method: string, params: Record<string, unknown> = {}, failover = false): Promise<T> {
+    type Res = { result?: T; error?: { message: string; data?: string } };
     const body = JSON.stringify({ jsonrpc: '2.0', id: ++this.id, method, params });
-    const res = await this.http.request<{ result?: T; error?: { message: string; data?: string } }>('', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body,
-    });
+    const res = await this.http.request<Res>(
+      '',
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body },
+      failover ? (r) => (r.error ? `rpc ${method}: ${r.error.message} ${r.error.data ?? ''}` : null) : undefined,
+    );
     if (res.error) throw new RpcError(`rpc ${method}: ${res.error.message} ${res.error.data ?? ''}`);
     return res.result as T;
   }
@@ -100,7 +106,7 @@ export class RpcClient {
         page: String(page),
         per_page: String(perPage),
         order_by: 'asc',
-      });
+      }, true);
       for (const tx of r.txs ?? []) yield tx;
       const total = Number(r.total_count ?? 0);
       if (page * perPage >= total || (r.txs ?? []).length === 0) return;
