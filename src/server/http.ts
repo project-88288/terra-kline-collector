@@ -12,6 +12,8 @@ export type HealthCheck = () => { ok: boolean };
 export interface SymbolFeed {
   repo: Repo;
   format: Pick<FormatOpts, 'pricePrecision' | 'qtyPrecision'>;
+  /** Open minute shared by all symbols: later minutes are not served yet (null: no limit). */
+  until?: () => number | null;
 }
 
 function send(res: http.ServerResponse, status: number, body: unknown): void {
@@ -76,7 +78,7 @@ export function createHttpServer(
         if (startTime !== undefined && endTime !== undefined && startTime > endTime) {
           return binanceError(res, -1023, 'Start time is greater than end time.');
         }
-        const candles = await feed.repo.klinesFor(interval, { startTime, endTime, limit });
+        const candles = await feed.repo.klinesFor(interval, { startTime, endTime, limit, until: feed.until?.() ?? undefined });
         return send(res, 200, candles.map((c) => toBinanceRest(c, feed.format)));
       }
 

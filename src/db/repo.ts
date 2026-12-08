@@ -224,12 +224,30 @@ export class Repo {
     });
   }
 
-  /** Binance /api/v3/klines semantics for any interval; 1m is read directly, the rest are rolled up. */
+  /**
+   * Binance /api/v3/klines semantics for any interval; 1m is read directly, the
+   * rest are rolled up. `until` is the open minute shared by all symbols: later
+   * minutes are left out, and every candle reaching it is still open (x=false),
+   * so all symbols show the same candles, as on the live streams.
+   */
   async klinesFor(
     interval: Interval,
-    opts: { startTime?: number; endTime?: number; limit: number },
+    opts: { startTime?: number; endTime?: number; limit: number; until?: number },
   ): Promise<Candle[]> {
-    if (interval === this.interval) return this.klines(opts);
+    const { until } = opts;
+    const out = await this.klinesUpTo(interval, opts, until ?? Number.POSITIVE_INFINITY);
+    if (until !== undefined) for (const c of out) if (c.closeTime >= until) c.isFinal = false;
+    return out;
+  }
+
+  private async klinesUpTo(
+    interval: Interval,
+    opts: { startTime?: number; endTime?: number; limit: number },
+    lastOpen: number,
+  ): Promise<Candle[]> {
+    const endTime = Math.min(opts.endTime ?? Number.POSITIVE_INFINITY, lastOpen);
+    const end = Number.isFinite(endTime) ? endTime : undefined;
+    if (interval === this.interval) return this.klines({ ...opts, endTime: end });
     const size = INTERVAL_MS[interval];
     let from: number;
     let to: number;
@@ -237,15 +255,15 @@ export class Repo {
       from = floorInterval(opts.startTime, interval);
       if (from < opts.startTime) from += size; // first candle opening at or after startTime
       to = from + (opts.limit - 1) * size;
-      if (opts.endTime !== undefined) to = Math.min(to, floorInterval(opts.endTime, interval));
+      if (end !== undefined) to = Math.min(to, floorInterval(end, interval));
     } else {
-      const latest = opts.endTime ?? (await this.latestCandle())?.openTime;
-      if (latest === undefined) return [];
-      to = floorInterval(latest, interval);
+      const stored = (await this.latestCandle())?.openTime;
+      if (stored === undefined) return [];
+      to = floorInterval(Math.min(opts.endTime ?? stored, stored, lastOpen), interval);
       from = to - (opts.limit - 1) * size;
     }
     if (to < from) return [];
-    return this.rollup(interval, from, to + size - MINUTE_MS);
+    return this.rollup(interval, from, Math.min(to + size - MINUTE_MS, lastOpen));
   }
 
   async getState(key: string): Promise<string | null> {

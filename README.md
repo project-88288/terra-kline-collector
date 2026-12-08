@@ -132,6 +132,15 @@ Binance spot `LUNAUSDT` 1m klines are copied as they are (`GET /api/v3/klines`, 
 * a minute closes when both sources have closed it (≈10s after the minute, with the chain's grace period). If Binance has been silent for 2 minutes, minutes close with the last LUNA price and are recomputed when Binance delivers them; late OPZA swaps recompute it the same way;
 * output uses `DERIVED_PRICE_PRECISION` decimals (default 12), since OPZA trades around 1e‑5 USDT.
 
+### Live rollover (all three symbols together)
+
+The three symbols close a minute (`x=true`) and open the next one at the same moment, in every interval (`1m` … `1w`), on the WebSocket streams and on REST. `OPZAUSDT`'s open minute is the shared clock: it moves on only once `OPZALUNA` (after `CANDLE_CLOSE_GRACE_MS`) and `LUNAUSDT` (2s after Binance's close, at the next poll) have both closed the minute, so about 10s after the boundary. Until then:
+
+* a source that is ahead keeps its candle of the open minute at `x=false`, even when it has closed it already, and its next minute is held back ([`MinuteGate`](src/candles/gate.ts)). When the clock moves on, each symbol sends its closed minute (`x=true`) and then the new one (`x=false`, starting at the previous close);
+* REST leaves out later minutes and shows every candle that reaches the open minute as not final.
+
+So `LUNAUSDT`'s new candle shows ~10s later than on Binance. A source that is behind (Binance silent for 2 minutes) is not waited for; its minutes are sent as they arrive.
+
 ### Trade ids (`f` / `L`)
 `raw_swaps.id` (auto-increment) is the trade id. Swaps found later by backfill get higher ids than swaps seen live, so in a backfilled minute `f` can exceed `L`. If your consumers rely on `f ≤ L`, rebuild that range from a clean `raw_swaps` with the backfill script.
 

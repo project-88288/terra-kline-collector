@@ -15,6 +15,7 @@ import { type AlignOps, alignRange, commonStart } from './collector/align';
 import { toBinanceWs } from './candles/format';
 import type { Candle } from './candles/aggregator';
 import { INTERVALS, type Interval, LiveIntervalCandle } from './candles/intervals';
+import { MinuteGate } from './candles/gate';
 import { MINUTE_MS, sleep } from './util/time';
 
 async function main(): Promise<void> {
@@ -60,17 +61,25 @@ async function main(): Promise<void> {
     cfg, d, derivedRepo, chainRepo, binanceRepo, collector, binanceSource, log.child({ mod: 'derived', symbol: d.symbol }),
   );
 
+  // The open minute shared by all three symbols: OPZAUSDT's, which moves on
+  // only once OPZALUNA and LUNAUSDT have both closed the minute. The live
+  // streams and REST all stop at it, so every symbol rolls over together.
+  let liveOpen: number | null = null;
+  const until = () => liveOpen;
   const feeds = new Map<string, SymbolFeed>([
-    [market.symbol, { repo: chainRepo, format: { pricePrecision: cfg.pricePrecision, ...qty } }],
-    [binance.symbol, { repo: binanceRepo, format: { pricePrecision: cfg.pricePrecision, ...qty } }],
-    [d.symbol, { repo: derivedRepo, format: { pricePrecision: d.pricePrecision, ...qty } }],
+    [market.symbol, { repo: chainRepo, format: { pricePrecision: cfg.pricePrecision, ...qty }, until }],
+    [binance.symbol, { repo: binanceRepo, format: { pricePrecision: cfg.pricePrecision, ...qty }, until }],
+    [d.symbol, { repo: derivedRepo, format: { pricePrecision: d.pricePrecision, ...qty }, until }],
   ]);
 
   const wsServer = new KlineWsServer([...feeds.keys()], INTERVALS, log.child({ mod: 'ws-server' }));
 
   // Each symbol's 1m stream is published as is; higher intervals are rolled up
-  // from it, in order, on a per-symbol queue.
-  const wire = (symbol: string, source: EventEmitter) => {
+  // from it, in order, on a per-symbol queue. The two source markets go
+  // through a MinuteGate that holds them to the shared open minute; OPZAUSDT
+  // is that clock and needs none.
+  const gates: MinuteGate[] = [];
+  const wire = (symbol: string, source: EventEmitter, gated: boolean) => {
     const { repo, format } = feeds.get(symbol)!;
     const publish = (interval: Interval, c: Candle) =>
       wsServer.broadcast(wsServer.streamName(symbol, interval), toBinanceWs(c, { symbol, interval, ...format }));
@@ -79,7 +88,7 @@ async function main(): Promise<void> {
         new LiveIntervalCandle(i, async (interval, from, to) => (await repo.rollup(interval, from, to - MINUTE_MS))[0] ?? null),
     );
     let rollupQueue = Promise.resolve();
-    source.on('kline', (c: Candle) => {
+    const onKline = (c: Candle) => {
       publish(cfg.interval, c);
       rollupQueue = rollupQueue.then(async () => {
         for (const r of rollups) {
@@ -91,14 +100,25 @@ async function main(): Promise<void> {
           }
         }
       });
-    });
+    };
+    if (gated) {
+      const gate = new MinuteGate(onKline);
+      gates.push(gate);
+      source.on('kline', (c: Candle) => gate.push(c));
+    } else {
+      source.on('kline', onKline);
+    }
     source.on('rebuilt', () => {
       rollupQueue = rollupQueue.then(() => rollups.forEach((r) => r.invalidate()));
     });
   };
-  wire(market.symbol, collector);
-  wire(binance.symbol, binanceSource);
-  wire(d.symbol, derived);
+  wire(market.symbol, collector, true);
+  wire(binance.symbol, binanceSource, true);
+  wire(d.symbol, derived, false);
+  derived.on('minute', (open: number) => {
+    liveOpen = open;
+    for (const g of gates) g.advance(open);
+  });
 
   const checks = new Map<string, HealthCheck>([
     [

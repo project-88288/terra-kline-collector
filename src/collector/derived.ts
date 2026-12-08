@@ -49,7 +49,10 @@ export async function rebuildDerivedRange(
  * is recomputed every second. A minute closes once both sources have moved
  * past it; if Binance is silent for QUOTE_STALE_MS the minute closes with the
  * last LUNA price, and is recomputed when Binance delivers it later.
- * Emits 'kline' (1m candles, in order) and 'rebuilt'.
+ * Emits 'kline' (1m candles, in order), 'rebuilt', and 'minute' with the new
+ * open minute whenever it moves on (after the closed minutes' 'kline' and
+ * before the new minute's): the shared clock the other symbols' live streams
+ * follow, so all of them roll over together (see MinuteGate).
  */
 export class DerivedCollector extends EventEmitter {
   private current: number | null = null;
@@ -83,6 +86,7 @@ export class DerivedCollector extends EventEmitter {
       const candles = await rebuildDerivedRange(this.repo, this.baseRepo, this.quoteRepo, from, nowOpen);
       this.lastPrice = candles.at(-1)?.close.toString() ?? null;
       this.current = nowOpen;
+      this.emit('minute', nowOpen);
       this.log.info({ from, to: nowOpen, candles: candles.length, lastPrice: this.lastPrice }, 'derived history rebuilt');
     });
     this.base.on('rebuilt', (from: number) => this.requestRebuild(from));
@@ -142,6 +146,7 @@ export class DerivedCollector extends EventEmitter {
       const closed = await rebuildDerivedRange(this.repo, this.baseRepo, this.quoteRepo, this.current, target);
       for (const c of closed) this.emit('kline', c);
       this.current = target;
+      this.emit('minute', target);
     }
     const live = await this.liveCandle();
     if (!live) return;

@@ -271,7 +271,7 @@ export class Collector extends EventEmitter {
    */
   private async handleBackfilledSwaps(input: Swap[]): Promise<void> {
     if (!this.builder.current) return this.applyLive(await this.insertNew(input));
-    await this.publishFinal(this.builder.tick(Date.now()));
+    await this.closeElapsed();
     const swaps = await this.insertNew(input);
     if (!swaps.length) return;
     const open = this.builder.current!.openTime;
@@ -327,7 +327,7 @@ export class Collector extends EventEmitter {
     this.tickQueued = true;
     void this.enqueue(async () => {
       this.tickQueued = false;
-      await this.publishFinal(this.builder.tick(Date.now()));
+      await this.closeElapsed();
       if (this.unsaved.size) await this.persist([]);
       await this.saveHeight();
       this.retryPendingGap();
@@ -377,6 +377,18 @@ export class Collector extends EventEmitter {
     } catch (err) {
       this.log.error({ err: (err as Error).message, pending: this.unsaved.size }, 'candle write failed; will retry');
     }
+  }
+
+  /**
+   * Close the minutes whose grace period has elapsed and open the next one
+   * right away (x=false at the previous close), instead of at the next trade
+   * or heartbeat, so the new candle starts with the close of the old one.
+   */
+  private async closeElapsed(): Promise<void> {
+    const closed = this.builder.tick(Date.now());
+    if (!closed.length) return;
+    await this.publishFinal(closed);
+    await this.publishUpdate(this.builder.snapshot());
   }
 
   private async publishFinal(candles: Candle[]): Promise<void> {
