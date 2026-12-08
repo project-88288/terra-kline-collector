@@ -10,12 +10,13 @@ bash install.sh
 
 Detects Docker Compose automatically; falls back to bare-metal Node.js + a local MySQL container. Handles `.env` setup, build, migrations, and startup in one step. Use `--yes` to skip all prompts.
 
-Two installers, pick by where MySQL lives and how you want it to run:
+Three installers, pick by where MySQL lives and how you want it to run:
 
 | Script | Use when | Does |
 |---|---|---|
 | [`install.sh`](install.sh) | trying it out, or Docker on the host | interactive; Docker Compose, or Node.js + a local MySQL container; build, migrate, start |
 | [`scripts/install-linux.sh`](scripts/install-linux.sh) | a Linux server with an existing MySQL | `sudo`; installs Node.js 20, migrates, backfills 100 days of LUNAUSDT and OPZALUNA, runs as a systemd service — see [Linux service](#linux-service-no-docker-existing-mysql) |
+| [`scripts/install-mac.sh`](scripts/install-mac.sh) | a Mac with Docker Desktop and an existing MySQL | builds the Docker image, migrates, backfills 100 days of LUNAUSDT and OPZALUNA, runs the collector container — see [macOS Docker](#macos-docker-existing-mysql) |
 
 ---
 
@@ -163,6 +164,15 @@ sudo ./scripts/install-linux.sh
 ```
 
 Installs Node.js 20 if needed, copies and builds the project into `/opt/terra-kline-collector` (with `.env`, mode 600), runs the migrations, backfills 100 days of `LUNAUSDT` from Binance and then 100 days of `OPZALUNA` from chain (both recompute `OPZAUSDT`), and installs, enables and starts the `terra-kline-collector` systemd service (`journalctl -u terra-kline-collector -f`). Options: `--luna-days N`, `--opza-days N`, `--skip-backfill`, `--env FILE`, `--install-dir DIR`, and `--create-db` to create the database and user with `MYSQL_ROOT_USER` / `MYSQL_ROOT_PASSWORD` from `.env`. 100 days of chain history is ~1.4M blocks: it takes a while and needs an RPC that still serves those blocks. Re-run the script to update; it stops the service, rebuilds, migrates, backfills (deduplicated) and restarts.
+
+### macOS Docker (existing MySQL)
+
+```bash
+cp .env.example .env            # set MYSQL_HOST, credentials, contracts, endpoints
+./scripts/install-mac.sh
+```
+
+Needs Docker Desktop (started for you if it is not running) or colima. Builds the `terra-kline-collector:latest` image, runs the migrations and then backfills 100 days of `LUNAUSDT` from Binance and 100 days of `OPZALUNA` from chain in one-off containers (both recompute `OPZAUSDT`), and finally runs the `terra-kline-collector` container with `--restart unless-stopped` on `HTTP_PORT` (`docker logs -f terra-kline-collector`). `MYSQL_HOST` is translated for the container: `localhost`/`127.0.0.1` becomes `host.docker.internal` (MySQL on the Mac), and the name of a running container or compose service (such as `mysql`) makes the collector join that container's network. Options: `--luna-days N`, `--opza-days N`, `--skip-backfill`, `--env FILE`, `--name NAME`, `--image TAG`, `--network NET`, and `--create-db` to create the database and user with `MYSQL_ROOT_USER` / `MYSQL_ROOT_PASSWORD` from `.env`. Re-run the script after changing `.env` or the code: it rebuilds, migrates, backfills (deduplicated) and replaces the container.
 
 ## Backfill a date range
 
