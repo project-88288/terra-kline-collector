@@ -165,6 +165,8 @@ Without Docker:
 npm ci && npm run build && npm start
 ```
 
+or `./scripts/start.sh`, which does the same (`npm ci` only if `node_modules` is missing).
+
 To update after `git pull`, rebuild before running anything: `dist/` is not in git, so the `npm run` scripts (`start`, `migrate`, `backfill`, `align`) run the last build. A script added since then fails with `Cannot find module '.../dist/scripts/….js'`.
 
 ```bash
@@ -179,6 +181,7 @@ Or let a script build first. Each runs `npm ci` if `node_modules` is missing, th
 
 | Script | Runs | Example |
 |---|---|---|
+| [`scripts/start.sh`](scripts/start.sh) | the collector in the foreground (`dist/index.js`; migrations run on start), like `npm run build && npm start` | `./scripts/start.sh` |
 | [`scripts/migrate.sh`](scripts/migrate.sh) | the migrations (`dist/db/migrate.js`) | `./scripts/migrate.sh` |
 | [`scripts/backfill.sh`](scripts/backfill.sh) | the [backfill](#backfill-a-date-range), passing every argument through | `./scripts/backfill.sh --from 2026-12-01T00:00:00Z` |
 | [`scripts/align.sh`](scripts/align.sh) | the [aligner](#alignment-all-three-symbols-every-interval), passing every argument through | `./scripts/align.sh --check` |
