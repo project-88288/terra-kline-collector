@@ -196,6 +196,19 @@ docker compose exec terra-kline-collector node dist/scripts/backfill.js --symbol
 docker compose exec terra-kline-collector node dist/scripts/backfill.js --from 2026-01-01T00:00:00Z \
   --rpc-urls https://archive-rpc.example --lcd-urls https://archive-lcd.example
 ```
+Without Docker (after `npm run build`):
+
+```bash
+# Backfill by time (ISO date or epoch milliseconds), up to now
+npm run backfill -- --from 2026-12-01T00:00:00Z
+
+# A bounded time range
+npm run backfill -- --from 2026-12-01T00:00:00Z --to 2026-12-08T00:00:00Z
+
+# By block height (only works for the OPZALUNA pair)
+npm run backfill -- --from-height 12000000 --to-height 12050000
+```
+
 Every backfill also recomputes `OPZAUSDT` over the range (`--symbol OPZAUSDT` does only that). Restart the collector afterwards if the backfill changed minutes it had already seen live. For OPZAUSDT history older than `MAX_REBUILD_MINUTES`, backfill `LUNAUSDT` over the same range as `OPZALUNA`.
 Times are mapped to block heights by binary search over block times. Safe to run while the collector is live (dedupe + recompute). Candles are rebuilt from the start of the range up to the last closed minute. Public RPCs prune old blocks — use an archive node for old ranges.
 
