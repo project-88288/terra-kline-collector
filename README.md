@@ -233,4 +233,3 @@ It exits 0 within tolerance, 1 above it, and 2 if either price can't be read, so
 ```bash
 npm test     # decimal/price math, event parsing, aggregation, empty minutes, rollover, grace, Binance format, intervals, Binance klines, OPZAUSDT derivation
 ```
-# terra-kline-collector
