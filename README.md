@@ -38,7 +38,7 @@ Symbols:
 | `LUNAUSDT` | USDT per LUNA | always from Binance: spot `LUNAUSDT` 1m klines |
 | `OPZAUSDT` | USDT per OPZA | always derived: `OPZALUNA` × `LUNAUSDT`, see [OPZAUSDT](#opzausdt-derived) |
 
-Intervals: `1m` `3m` `5m` `15m` `1h` `4h` `1d` `1w`. Only 1m candles are stored; the others are rolled up from them (in SQL for REST, incrementally from the live 1m stream for WebSocket). Buckets are UTC‑aligned and weeks open Monday 00:00 UTC, as on Binance.
+Intervals: `1m` `3m` `5m` `15m` `1h` `4h` `1d` `1w`. Only 1m candles are stored; the others are rolled up from them (in SQL for REST, incrementally from the live 1m stream for WebSocket). Buckets are UTC‑aligned and weeks open Monday 00:00 UTC, as on Binance. All three symbols close a candle and open the next one at the same moment, in every interval, about 10s after the boundary (see [Live rollover](#live-rollover-all-three-symbols-together)).
 
 | Interface | Path | Binance equivalent |
 |---|---|---|
@@ -110,7 +110,7 @@ Tendermint RPC /websocket ──► Tx events (wasm._contract_address = pair, ac
 
 * **Price** = LUNA per OPZA. BUY (taker buy) = LUNA offered, OPZA returned; SELL = the reverse. `price = quote / base` using the executed `offer_amount` / `return_amount`, scaled by decimals.
 * **Candles are bucketed by block time** (UTC, `floor(ms/60000)*60000`), not by arrival time, so live and rebuilt candles are identical.
-* **Closing (x=true)**: a minute closes as soon as a swap from a later minute arrives (blocks arrive in order), or `CANDLE_CLOSE_GRACE_MS` (default 10s) after the minute ends to allow the minute's last block (~6s block time) to arrive. Final candles therefore arrive ~10s after the minute boundary rather than exactly on it.
+* **Closing (x=true)**: a minute closes as soon as a swap from a later minute arrives (blocks arrive in order), or `CANDLE_CLOSE_GRACE_MS` (default 10s) after the minute ends to allow the minute's last block (~6s block time) to arrive. Final candles therefore arrive ~10s after the minute boundary rather than exactly on it, and the next minute's candle (x=false, at the previous close) is sent right after.
 * **Empty minutes** become `o=h=l=c=previous close`, volume 0, `n=0`, `f=L=-1` (Binance's convention). The pool spot price is used only when there is no trade history yet.
 * **Disconnects**: exponential backoff with jitter, rotating to the next `RPC_URLS`/`RPC_WS_URLS` entry after 2 failures, and a silence watchdog (`WS_STALE_MS`). On every reconnect the collector `tx_search`es the block gap (`last processed height+1 … first live height-1`) and inserts the missed swaps. The scan runs in the background, so minutes keep closing every minute while it runs; when it finishes, the affected closed minutes are rebuilt and the open minute is replayed in chain order. A failed backfill is retried every 30s while live processing continues.
 * **Stalls**: a live swap waits at most 2s for its block time (it then uses its arrival time), and a failed candle write is still broadcast and retried on the next write or tick (`unsavedCandles` in `/health`), so a slow RPC or a MySQL hiccup neither freezes the stream nor leaves a gap in REST.
@@ -121,7 +121,7 @@ Tendermint RPC /websocket ──► Tx events (wasm._contract_address = pair, ac
 
 ### LUNAUSDT (Binance)
 
-Binance spot `LUNAUSDT` 1m klines are copied as they are (`GET /api/v3/klines`, polled every `POLL_INTERVAL_MS`; `BINANCE_REST_URLS` lists the endpoints, with failover). REST polling rather than Binance's kline WebSocket, because Binance pushes nothing in minutes without trades. Each poll asks from the oldest minute not yet final, so the minutes missed during an outage are filled by the next successful poll. A minute is final 2s after Binance's close time. On start, history since the last stored candle (at most `MAX_REBUILD_MINUTES`) is fetched. Binance REST rows carry no trade ids, so `f`/`L` are `-1`.
+Binance spot `LUNAUSDT` 1m klines are copied as they are (`GET /api/v3/klines`, polled every `POLL_INTERVAL_MS`; `BINANCE_REST_URLS` lists the endpoints, with failover). REST polling rather than Binance's kline WebSocket, because Binance pushes nothing in minutes without trades. Each poll asks from the oldest minute not yet final, so the minutes missed during an outage are filled by the next successful poll. A minute is final 2s after Binance's close time. On start, history since the last stored candle (at most `MAX_REBUILD_MINUTES`) is fetched. Binance REST rows carry no trade ids, so `f`/`L` are `-1`. The stream rolls over with the other two symbols, so a new minute shows ~10s after the boundary rather than when Binance opens it (see [Live rollover](#live-rollover-all-three-symbols-together)).
 
 ### OPZAUSDT (derived)
 
@@ -315,6 +315,8 @@ start
 ## Alignment (all three symbols, every interval)
 
 Every interval is rolled up from 1m candles, so `OPZALUNA`, `LUNAUSDT` and `OPZAUSDT` line up in every timeframe (`1m` … `1w`), with the same candles built from the same minutes, only if each symbol has a 1m candle for every closed minute. A missing minute shifts the open of its 3m…1w candle, keeps that candle from being marked final, or drops the bucket altogether, and the gap differs from one symbol to another. Minutes go missing when Binance reports nothing (maintenance), a chain write fails, or downtime runs past `MAX_REBUILD_MINUTES` / `MAX_GAP_BLOCKS`. `OPZAUSDT` also skips every minute `OPZALUNA` lacks.
+
+This section is about stored history. For the live candles, which also roll over at the same moment in all three symbols, see [Live rollover](#live-rollover-all-three-symbols-together).
 
 The aligner ([`src/collector/align.ts`](src/collector/align.ts)) finds the missing minutes of each symbol and fills them from that symbol's own source:
 
