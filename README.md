@@ -221,6 +221,8 @@ npm run backfill -- --from 2026-12-01T00:00:00Z --to 2026-12-08T00:00:00Z
 npm run backfill -- --from-height 12000000 --to-height 12050000
 ```
 
+`./scripts/backfill.sh` builds first (`npm ci` if `node_modules` is missing, then `npm run build`) and then runs the backfill, passing every argument through, e.g. `./scripts/backfill.sh --from 2026-12-01T00:00:00Z`. Add `--no-build` to skip the build.
+
 Every backfill also recomputes `OPZAUSDT` over the range (`--symbol OPZAUSDT` does only that). Restart the collector afterwards if the backfill changed minutes it had already seen live. For OPZAUSDT history older than `MAX_REBUILD_MINUTES`, backfill `LUNAUSDT` over the same range as `OPZALUNA`.
 Times are mapped to block heights by binary search over block times. Safe to run while the collector is live (dedupe + recompute). Candles are rebuilt from the start of the range up to the last closed minute. Public RPCs prune old blocks — use an archive node for old ranges.
 
