@@ -165,6 +165,18 @@ Without Docker:
 npm ci && npm run build && npm start
 ```
 
+To update after `git pull`, rebuild before running anything: `dist/` is not in git, so the `npm run` scripts (`start`, `migrate`, `backfill`, `align`) run the last build. A script added since then fails with `Cannot find module '.../dist/scripts/….js'`.
+
+```bash
+git pull
+npm ci                          # if dependencies changed
+npm run build
+npm run migrate
+# then restart the collector (or the systemd service) so it runs the new build
+```
+
+With Docker, `docker compose up -d --build` rebuilds the image. The `*:dev` scripts (`npm run align:dev`, `npm run backfill:dev`) run the TypeScript source with `tsx` and need no build.
+
 ### Linux service (no Docker, existing MySQL)
 
 ```bash
@@ -296,7 +308,7 @@ npm run align                                  # repair the whole common history
 npm run align -- --from 2026-10-01T00:00:00Z --to 2026-11-01T00:00:00Z
 ```
 
-It prints the first candle of each symbol, the missing minutes before and after the repair, the number of candles per interval that still miss a minute, and the first gaps. It exits 1 if minutes are still missing after a repair. It is safe to run while the collector is live.
+It prints the first candle of each symbol, the missing minutes before and after the repair, the number of candles per interval that still miss a minute, and the first gaps. It exits 1 if minutes are still missing after a repair. It is safe to run while the collector is live. If `npm run align` reports `Cannot find module '.../dist/scripts/align.js'`, the build predates the script: run `npm run build` first (or use `npm run align:dev`).
 
 ## Verify
 
