@@ -308,6 +308,8 @@ npm run align                                  # repair the whole common history
 npm run align -- --from 2026-10-01T00:00:00Z --to 2026-11-01T00:00:00Z
 ```
 
+`./scripts/align.sh` builds first (`npm ci` if `node_modules` is missing, then `npm run build`) and then runs the aligner, passing every argument through, e.g. `./scripts/align.sh --check`. Add `--no-build` to skip the build.
+
 It prints the first candle of each symbol, the missing minutes before and after the repair, the number of candles per interval that still miss a minute, and the first gaps. It exits 1 if minutes are still missing after a repair. It is safe to run while the collector is live. If `npm run align` reports `Cannot find module '.../dist/scripts/align.js'`, the build predates the script: run `npm run build` first (or use `npm run align:dev`).
 
 ## Verify
