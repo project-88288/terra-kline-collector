@@ -46,6 +46,10 @@ export interface Config {
   wsStaleMs: number;
   maxGapBlocks: number;
   maxRebuildMinutes: number;
+  /** How often the live collector checks the three symbols line up (0 = never). */
+  alignIntervalMs: number;
+  /** How many closed minutes each alignment check covers. */
+  alignWindowMinutes: number;
   pricePrecision: number;
   qtyPrecision: number;
   httpHost: string;
@@ -144,6 +148,8 @@ export function loadConfig(): Config {
     wsStaleMs: int('WS_STALE_MS', 30_000, 5_000),
     maxGapBlocks: int('MAX_GAP_BLOCKS', 50_000, 1),
     maxRebuildMinutes: int('MAX_REBUILD_MINUTES', 10_080, 1),
+    alignIntervalMs: int('ALIGN_INTERVAL_MS', 300_000, 0),
+    alignWindowMinutes: int('ALIGN_WINDOW_MINUTES', 1_440, 1),
     pricePrecision: int('PRICE_PRECISION', 8, 0),
     qtyPrecision: int('QTY_PRECISION', 8, 0),
     httpHost: str('HTTP_HOST', '0.0.0.0'),

@@ -105,6 +105,11 @@ export class DerivedCollector extends EventEmitter {
     return { currentCandleOpenTime: this.current, lastPrice: this.lastPrice };
   }
 
+  /** Recompute closed minutes from `from` up to the open one, on the derived queue. */
+  rebuild(from: number): Promise<void> {
+    return this.enqueue(() => this.rebuildFrom(from));
+  }
+
   private enqueue(fn: () => Promise<void>): Promise<void> {
     const p = this.queue.then(fn).catch((err) => this.log.error({ err }, 'derived task failed'));
     this.queue = p;

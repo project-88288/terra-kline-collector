@@ -147,6 +147,21 @@ export class Collector extends EventEmitter {
     };
   }
 
+  /**
+   * Rebuild closed minutes [from, to) from raw_swaps on the collector queue
+   * (alignment repair of minutes missing from the DB). Never touches the open minute.
+   */
+  rebuildGap(from: number, to: number): Promise<void> {
+    return this.enqueue(async () => {
+      const open = this.builder.current?.openTime;
+      const end = open === undefined ? to : Math.min(to, open);
+      if (end <= from) return;
+      for (const t of this.unsaved.keys()) if (t >= from && t < end) this.unsaved.delete(t);
+      await rebuildRange(this.repo, from, end);
+      this.emit('rebuilt', from);
+    });
+  }
+
   // ---------------------------------------------------------------- plumbing
 
   private enqueue(fn: () => Promise<void>): Promise<void> {

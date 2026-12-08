@@ -120,6 +120,24 @@ export class Repo {
     return rows[0] ? rowToCandle(rows[0]) : null;
   }
 
+  async firstCandle(): Promise<Candle | null> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT ${KLINE_COLS} FROM klines WHERE symbol=? AND interval_=? ORDER BY open_time ASC LIMIT 1`,
+      [this.symbol, this.interval],
+    );
+    return rows[0] ? rowToCandle(rows[0]) : null;
+  }
+
+  /** Open times of the stored candles in [fromOpen, toOpenExclusive), ascending. */
+  async openTimesInRange(fromOpen: number, toOpenExclusive: number): Promise<number[]> {
+    const [rows] = await this.pool.execute<RowDataPacket[]>(
+      `SELECT open_time FROM klines WHERE symbol=? AND interval_=? AND open_time>=? AND open_time<?
+        ORDER BY open_time ASC`,
+      [this.symbol, this.interval, fromOpen, toOpenExclusive],
+    );
+    return rows.map((r) => Number(r.open_time));
+  }
+
   async candleBefore(openTime: number): Promise<Candle | null> {
     const [rows] = await this.pool.execute<RowDataPacket[]>(
       `SELECT ${KLINE_COLS} FROM klines WHERE symbol=? AND interval_=? AND open_time<?

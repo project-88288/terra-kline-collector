@@ -1,7 +1,8 @@
 import { Decimal, ZERO, maxD, minD } from '../util/decimal';
 import { MINUTE_MS, floorMinute } from '../util/time';
 
-export type CandleSource = 'live' | 'rebuild';
+/** live: built by the live feed; rebuild: recomputed from source data; align: flat filler for a minute the source never reported. */
+export type CandleSource = 'live' | 'rebuild' | 'align';
 
 export interface Candle {
   openTime: number;

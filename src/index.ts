@@ -10,7 +10,8 @@ import { KlineWsServer } from './server/ws';
 import type { EventEmitter } from 'node:events';
 import { type HealthCheck, type SymbolFeed, createHttpServer } from './server/http';
 import { DerivedCollector } from './collector/derived';
-import { BinanceKlines, BinanceSource } from './binance/source';
+import { BinanceKlines, BinanceSource, candleFromBinance } from './binance/source';
+import { type AlignOps, alignRange, commonStart } from './collector/align';
 import { toBinanceWs } from './candles/format';
 import type { Candle } from './candles/aggregator';
 import { INTERVALS, type Interval, LiveIntervalCandle } from './candles/intervals';
@@ -123,6 +124,48 @@ async function main(): Promise<void> {
   // after the sources, so their history is stored first
   await derived.start();
 
+  // Periodically make sure the three symbols hold a candle for every closed
+  // minute, so every rolled-up interval lines up across them.
+  let alignTimer: NodeJS.Timeout | null = null;
+  if (cfg.alignIntervalMs > 0) {
+    const alignLog = log.child({ mod: 'align' });
+    const ops: AlignOps = {
+      fetchQuote: async (from, to) =>
+        (await binanceApi.range(binance.symbol, from, to)).map((r) => candleFromBinance(r, Date.now(), 'rebuild')),
+      rebuildChain: (from, to) => collector.rebuildGap(from, to),
+      rebuildDerived: (from) => derived.rebuild(from),
+      quoteChanged: (from) => binanceSource.emit('rebuilt', from),
+    };
+    let aligning = false;
+    const align = async () => {
+      if (aligning || collector.health().pendingGaps > 0) return; // the gap backfill rebuilds those minutes itself
+      const opens = [collector.builder.current?.openTime, binanceSource.currentOpen, derived.health().currentCandleOpenTime];
+      if (opens.some((o) => o === undefined || o === null)) return;
+      const to = Math.min(...(opens as number[])); // only minutes every source has closed
+      aligning = true;
+      try {
+        const repos = { chain: chainRepo, quote: binanceRepo, derived: derivedRepo };
+        const start = await commonStart(repos);
+        if (start === null) return;
+        const from = Math.max(start, to - cfg.alignWindowMinutes * MINUTE_MS);
+        if (from >= to) return;
+        const r = await alignRange(repos, ops, from, to, alignLog);
+        if (!r.aligned) {
+          alignLog.warn(
+            { missing: Object.fromEntries(r.symbols.map((s) => [s.symbol, s.missingAfter])) },
+            'some minutes could not be filled (before the first known price?): run the backfill script',
+          );
+        }
+      } catch (err) {
+        alignLog.error({ err }, 'alignment failed');
+      } finally {
+        aligning = false;
+      }
+    };
+    alignTimer = setInterval(() => void align(), cfg.alignIntervalMs);
+    void align();
+  }
+
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
@@ -130,6 +173,7 @@ async function main(): Promise<void> {
     log.info({ signal }, 'shutting down');
     const force = setTimeout(() => process.exit(1), 15_000).unref();
     try {
+      if (alignTimer) clearInterval(alignTimer);
       await derived.stop();
       binanceSource.stop();
       await collector.stop();

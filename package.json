@@ -12,6 +12,8 @@
     "migrate": "node dist/db/migrate.js",
     "backfill": "node dist/scripts/backfill.js",
     "backfill:dev": "tsx src/scripts/backfill.ts",
+    "align": "node dist/scripts/align.js",
+    "align:dev": "tsx src/scripts/align.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

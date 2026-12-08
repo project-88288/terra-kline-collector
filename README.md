@@ -272,6 +272,32 @@ start
                  swaps after the open minute  → apply as live trades
 ```
 
+## Alignment (all three symbols, every interval)
+
+Every interval is rolled up from 1m candles, so `OPZALUNA`, `LUNAUSDT` and `OPZAUSDT` line up in every timeframe (`1m` … `1w`), with the same candles built from the same minutes, only if each symbol has a 1m candle for every closed minute. A missing minute shifts the open of its 3m…1w candle, keeps that candle from being marked final, or drops the bucket altogether, and the gap differs from one symbol to another. Minutes go missing when Binance reports nothing (maintenance), a chain write fails, or downtime runs past `MAX_REBUILD_MINUTES` / `MAX_GAP_BLOCKS`. `OPZAUSDT` also skips every minute `OPZALUNA` lacks.
+
+The aligner ([`src/collector/align.ts`](src/collector/align.ts)) finds the missing minutes of each symbol and fills them from that symbol's own source:
+
+| Symbol | Missing minute is filled by |
+|---|---|
+| `LUNAUSDT` | fetching it from Binance again; if Binance has no row, a flat candle at the previous close (volume 0, `source = 'align'`) |
+| `OPZALUNA` | rebuilding it from `raw_swaps` (flat at the previous close when there was no swap) |
+| `OPZAUSDT` | recomputing it, plus every minute repaired above |
+
+Minutes before a symbol's first known price can't be filled; run the backfill script for those.
+
+**Live:** every `ALIGN_INTERVAL_MS` (default 5 min, `0` disables), the collector checks the last `ALIGN_WINDOW_MINUTES` (default 1440) of minutes that every source has closed, starting no earlier than the first minute both `OPZALUNA` and `LUNAUSDT` have. Repairs run on each collector's own queue and refresh the live 3m…1w candles. The check is skipped while a chain gap backfill is pending.
+
+**Script**, for the whole history or a range (after `npm run build`; in Docker: `docker compose exec terra-kline-collector node dist/scripts/align.js …`):
+
+```bash
+npm run align -- --check                       # report only: exit 0 aligned, 2 not
+npm run align                                  # repair the whole common history
+npm run align -- --from 2026-10-01T00:00:00Z --to 2026-11-01T00:00:00Z
+```
+
+It prints the first candle of each symbol, the missing minutes before and after the repair, the number of candles per interval that still miss a minute, and the first gaps. It exits 1 if minutes are still missing after a repair. It is safe to run while the collector is live.
+
 ## Verify
 
 ```bash
@@ -307,5 +333,5 @@ It exits 0 within tolerance, 1 above it, and 2 if either price can't be read, so
 ## Tests
 
 ```bash
-npm test     # decimal/price math, event parsing, aggregation, empty minutes, rollover, grace, Binance format, intervals, Binance klines, OPZAUSDT derivation
+npm test     # decimal/price math, event parsing, aggregation, empty minutes, rollover, grace, Binance format, intervals, Binance klines, OPZAUSDT derivation, alignment
 ```
