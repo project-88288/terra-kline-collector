@@ -10,6 +10,14 @@ bash install.sh
 
 Detects Docker Compose automatically; falls back to bare-metal Node.js + a local MySQL container. Handles `.env` setup, build, migrations, and startup in one step. Use `--yes` to skip all prompts.
 
+With an existing MySQL server, use [`scripts/install-linux.sh`](scripts/install-linux.sh) (Linux, systemd service — see [Linux service](#linux-service-no-docker-existing-mysql)) or [`scripts/install-mac.sh`](scripts/install-mac.sh) (macOS, Docker container — see [macOS Docker](#macos-docker-existing-mysql)). Both take their settings from `.env`, migrate, and backfill 100 days of LUNAUSDT and OPZALUNA before starting:
+
+```bash
+cp .env.example .env               # set MYSQL_HOST, credentials, contracts, endpoints
+sudo ./scripts/install-linux.sh    # Linux
+./scripts/install-mac.sh           # macOS
+```
+
 Three installers, pick by where MySQL lives and how you want it to run:
 
 | Script | Use when | Does |
